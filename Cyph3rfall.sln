@@ -1,0 +1,28 @@
+
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.0.31903.59
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Cyph3rfall", "src\Cyph3rfall\Cyph3rfall.csproj", "{2021E1EC-9F0D-433F-AD86-763B6D39980F}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Cyph3rfall.Tests", "tests\Cyph3rfall.Tests\Cyph3rfall.Tests.csproj", "{5CA56A7A-EDBF-46EA-90FF-6EDF9AD98754}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|Any CPU = Debug|Any CPU
+		Release|Any CPU = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{2021E1EC-9F0D-433F-AD86-763B6D39980F}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{2021E1EC-9F0D-433F-AD86-763B6D39980F}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{2021E1EC-9F0D-433F-AD86-763B6D39980F}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{2021E1EC-9F0D-433F-AD86-763B6D39980F}.Release|Any CPU.Build.0 = Release|Any CPU
+		{5CA56A7A-EDBF-46EA-90FF-6EDF9AD98754}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{5CA56A7A-EDBF-46EA-90FF-6EDF9AD98754}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{5CA56A7A-EDBF-46EA-90FF-6EDF9AD98754}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{5CA56A7A-EDBF-46EA-90FF-6EDF9AD98754}.Release|Any CPU.Build.0 = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(SolutionProperties) = preSolution
+		HideSolutionNode = FALSE
+	EndGlobalSection
+EndGlobal

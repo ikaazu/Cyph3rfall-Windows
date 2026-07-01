@@ -1,0 +1,11 @@
+<Window x:Class="Cyph3rfall.Windows.RainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        WindowStyle="None"
+        Background="Black"
+        Topmost="True"
+        ShowInTaskbar="False"
+        ResizeMode="NoResize"
+        Cursor="None"
+        WindowStartupLocation="Manual">
+</Window>

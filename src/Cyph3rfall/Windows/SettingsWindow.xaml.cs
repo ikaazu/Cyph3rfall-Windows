@@ -3,6 +3,9 @@ using System.Windows.Input;
 using Cyph3rfall.Models;
 using Cyph3rfall.Rendering;
 using Cyph3rfall;
+// UseWPF + UseWindowsForms together pull in System.Windows.Forms's implicit
+// global usings alongside WPF's, making KeyEventArgs ambiguous — alias it.
+using KeyEventArgs = System.Windows.Input.KeyEventArgs;
 
 namespace Cyph3rfall.Windows;
 

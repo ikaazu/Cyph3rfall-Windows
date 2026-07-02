@@ -1,6 +1,12 @@
 using System.Windows;
 using System.Windows.Media;
 using Cyph3rfall.Models;
+// UseWPF + UseWindowsForms together pull in System.Drawing's implicit global
+// usings alongside WPF's, making these names ambiguous — alias them explicitly.
+using Color = System.Windows.Media.Color;
+using Point = System.Windows.Point;
+using Size = System.Windows.Size;
+using Brushes = System.Windows.Media.Brushes;
 
 namespace Cyph3rfall.Rendering;
 

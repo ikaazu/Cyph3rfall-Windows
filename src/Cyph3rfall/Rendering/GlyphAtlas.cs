@@ -2,6 +2,9 @@ using System.Globalization;
 using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+// UseWPF + UseWindowsForms together pull in System.Drawing's implicit global
+// usings alongside WPF's, making Color ambiguous — alias it explicitly.
+using Color = System.Windows.Media.Color;
 
 namespace Cyph3rfall.Rendering;
 

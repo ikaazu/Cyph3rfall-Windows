@@ -37,6 +37,16 @@ public static class MatrixGlyphPool
 /// Model for one falling column of glyphs. Ported from GlyphColumn.swift.
 /// Coordinate convention: y=0 is the top, y increases downward. HeadY is the
 /// leading glyph; trail glyphs sit at HeadY - i*cellSize for i in 1..TrailLength-1.
+///
+/// Glyphs/BrightnessJitter capacity can exceed TrailLength — Reset() reuses
+/// the existing arrays when the new trail is no longer than what's already
+/// allocated, only growing (never shrinking) when a longer trail is needed.
+/// With hundreds of columns continuously resetting as they cycle off-screen,
+/// reallocating on every reset (trail length changes on most resets) was a
+/// steady stream of small heap allocations — enough to trigger noticeable,
+/// irregular GC-pause stutter on real hardware even after the render loop
+/// itself was no longer the bottleneck. Callers must iterate only the first
+/// TrailLength elements, not Glyphs.Length/BrightnessJitter.Length.
 /// </summary>
 public sealed class GlyphColumn
 {
@@ -46,8 +56,11 @@ public sealed class GlyphColumn
     public double HeadY { get; private set; }
     public double Speed { get; private set; }
     public int TrailLength { get; private set; }
+
+    /// <summary>Capacity may exceed TrailLength — only read [0, TrailLength).</summary>
     public char[] Glyphs { get; private set; }
 
+    /// <summary>Capacity may exceed TrailLength — only read [0, TrailLength).</summary>
     // Per-slot brightness multiplier (0.78 .. 1.22) for an organic flicker.
     public double[] BrightnessJitter { get; private set; }
 
@@ -91,8 +104,10 @@ public sealed class GlyphColumn
         if (_mutationCounter >= 2)
         {
             _mutationCounter = 0;
-            Glyphs[rnd.Next(Glyphs.Length)] = MatrixGlyphPool.Random();
-            BrightnessJitter[rnd.Next(BrightnessJitter.Length)] = Lerp(0.78, 1.22, rnd.NextDouble());
+            // Bounded by TrailLength (logical length), not Glyphs.Length
+            // (capacity) — the tail beyond TrailLength is stale/unused.
+            Glyphs[rnd.Next(TrailLength)] = MatrixGlyphPool.Random();
+            BrightnessJitter[rnd.Next(TrailLength)] = Lerp(0.78, 1.22, rnd.NextDouble());
         }
 
         if (FlashTimer > 0)
@@ -116,9 +131,16 @@ public sealed class GlyphColumn
         FlashTimer = 0;
         _mutationCounter = 0;
 
-        if (newLength == TrailLength)
+        // Reuse the existing arrays whenever they're already big enough —
+        // avoids heap allocation on the hot path (called every time a column
+        // wraps off the bottom of the screen, which happens continuously for
+        // hundreds of columns; trail length is re-randomized on nearly every
+        // reset, so allocating fresh arrays here was a steady stream of GC
+        // pressure). Only grows, never shrinks — Glyphs.Length/BrightnessJitter
+        // .Length is therefore capacity, not the logical trail length.
+        if (newLength <= Glyphs.Length)
         {
-            for (int i = 0; i < Glyphs.Length; i++)
+            for (int i = 0; i < newLength; i++)
             {
                 Glyphs[i] = MatrixGlyphPool.Random();
                 BrightnessJitter[i] = Lerp(0.78, 1.22, rnd.NextDouble());
@@ -126,10 +148,11 @@ public sealed class GlyphColumn
         }
         else
         {
-            TrailLength = newLength;
             Glyphs = NewGlyphArray(newLength);
             BrightnessJitter = NewJitterArray(newLength);
         }
+
+        TrailLength = newLength;
     }
 
     private static char[] NewGlyphArray(int length)

@@ -61,6 +61,31 @@ public class GlyphColumnTests
     }
 
     [Fact]
+    public void Reset_NeverShrinksArrayCapacityAndNeverExceedsIt()
+    {
+        // Regression test: Reset() must reuse Glyphs/BrightnessJitter whenever
+        // the new trail length fits within the existing capacity, only
+        // growing (never reallocating smaller) — this is what stops hundreds
+        // of continuously-resetting columns from generating a steady stream
+        // of small heap allocations (and the GC-pause stutter that caused).
+        var col = new GlyphColumn(columnIndex: 0, x: 0, viewHeight: 100, cellSize: 16, Settings);
+
+        int previousCapacity = col.Glyphs.Length;
+        for (int reset = 0; reset < 200; reset++)
+        {
+            for (int i = 0; i < 10_000 && !col.IsOffScreen; i++) col.Update(dt: 0.1);
+            col.Reset(Settings);
+
+            Assert.True(col.TrailLength <= col.Glyphs.Length,
+                "TrailLength must never exceed the allocated capacity.");
+            Assert.Equal(col.Glyphs.Length, col.BrightnessJitter.Length);
+            Assert.True(col.Glyphs.Length >= previousCapacity,
+                "Capacity must never shrink across resets.");
+            previousCapacity = col.Glyphs.Length;
+        }
+    }
+
+    [Fact]
     public void MatrixGlyphPool_IsNotEmptyAndWeightsKatakanaHeaviest()
     {
         Assert.NotEmpty(MatrixGlyphPool.Glyphs);

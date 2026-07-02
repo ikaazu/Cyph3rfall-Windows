@@ -181,7 +181,9 @@ public sealed class RainCanvas : FrameworkElement
         int fgColorId, int headColorId, Color fg, Color head)
     {
         double viewH = ActualHeight;
-        int count = col.Glyphs.Length;
+        // TrailLength, not Glyphs.Length — the array's capacity can exceed
+        // the logical trail length (see GlyphColumn.Reset).
+        int count = col.TrailLength;
         int cellPx = _atlas.CellPixelSize;
 
         for (int i = 0; i < count; i++)

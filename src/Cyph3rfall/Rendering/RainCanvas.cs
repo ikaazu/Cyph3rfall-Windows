@@ -17,10 +17,17 @@ namespace Cyph3rfall.Rendering;
 /// hands the GPU a single DrawImage call per frame. An earlier version drew
 /// every glyph as its own DrawingContext.DrawImage call — correct, but with
 /// hundreds of columns and dozens of trail glyphs each, that's thousands of
-/// individual GPU draw submissions per frame. Real hardware absorbs that
-/// fine; a virtualized display adapter (e.g. Parallels) pegged at 100% GPU
-/// while the CPU sat idle. This trades GPU draw-call count for CPU-side
-/// blending, which there's plenty of headroom for.
+/// individual GPU draw submissions per frame, which overwhelmed a
+/// virtualized display adapter (100% GPU, idle CPU) even though real
+/// hardware absorbs it fine.
+///
+/// Only the region that actually changed (this frame's glyphs, unioned with
+/// the previous frame's, since that's what needs erasing back to black) is
+/// cleared and marked dirty via WriteableBitmap.AddDirtyRect — marking the
+/// entire frame dirty every frame forces WPF to re-upload the whole bitmap
+/// as a GPU texture regardless of how little of it changed, which shows up
+/// as GPU/bandwidth pressure independent of how many glyphs are on screen
+/// (confirmed: lowering density did not reduce it before this fix).
 ///
 /// Driven externally: the owning RainSessionService calls Tick(dt) every
 /// frame to advance physics, then InvalidateVisual() on a gated schedule to
@@ -47,6 +54,11 @@ public sealed class RainCanvas : FrameworkElement
     private WriteableBitmap? _frameBuffer;
     private int _pixelWidth;
     private int _pixelHeight;
+
+    // Dirty-region tracking across frames — see class doc.
+    private bool _forceFullClear = true;
+    private bool _prevHadContent;
+    private int _prevMinX, _prevMinY, _prevMaxX, _prevMaxY;
 
     private static readonly Typeface MonoTypeface = new("Consolas");
 
@@ -117,6 +129,9 @@ public sealed class RainCanvas : FrameworkElement
                 _columns.Add(new GlyphColumn(i, x, size.Height, cell, effectiveSettings));
         }
 
+        // Layout/settings just changed wholesale — the next composited frame
+        // can't rely on last frame's tracked region, so force one full clear.
+        _forceFullClear = true;
         InvalidateVisual();
     }
 
@@ -129,6 +144,7 @@ public sealed class RainCanvas : FrameworkElement
         _pixelWidth = w;
         _pixelHeight = h;
         _frameBuffer = new WriteableBitmap(w, h, 96, 96, PixelFormats.Pbgra32, null);
+        _forceFullClear = true;
     }
 
     protected override void OnRender(DrawingContext dc)
@@ -148,18 +164,59 @@ public sealed class RainCanvas : FrameworkElement
             byte* basePtr = (byte*)frame.BackBuffer;
             int stride = frame.BackBufferStride;
 
-            ClearToOpaqueBlack(basePtr, stride, _pixelHeight);
-
             double cell = _settings.GlyphSize;
             int fgColorId = (int)_settings.ColorPreset * 2;
             int headColorId = (int)_settings.ColorPreset * 2 + 1;
             Color fg = ColorPresetPalette.Foreground(_settings.ColorPreset);
             Color head = ColorPresetPalette.Head(_settings.ColorPreset);
 
+            // Pass 1 — bounds only (cheap: no pixel writes, no atlas lookups)
+            // so we know how big a region actually needs clearing/redrawing
+            // before touching any pixels.
+            int curMinX = int.MaxValue, curMinY = int.MaxValue;
+            int curMaxX = int.MinValue, curMaxY = int.MinValue;
             foreach (var col in _columns)
-                DrawColumn(basePtr, stride, col, cell, fgColorId, headColorId, fg, head);
+                DrawColumn(basePtr, stride, col, cell, fgColorId, headColorId, fg, head,
+                    blend: false, ref curMinX, ref curMinY, ref curMaxX, ref curMaxY);
 
-            frame.AddDirtyRect(new Int32Rect(0, 0, _pixelWidth, _pixelHeight));
+            bool curHasContent = curMinX < curMaxX && curMinY < curMaxY;
+
+            int clearMinX, clearMinY, clearMaxX, clearMaxY;
+            if (_forceFullClear || !_prevHadContent)
+            {
+                clearMinX = 0; clearMinY = 0; clearMaxX = _pixelWidth; clearMaxY = _pixelHeight;
+            }
+            else if (!curHasContent)
+            {
+                clearMinX = _prevMinX; clearMinY = _prevMinY; clearMaxX = _prevMaxX; clearMaxY = _prevMaxY;
+            }
+            else
+            {
+                clearMinX = Math.Min(_prevMinX, curMinX);
+                clearMinY = Math.Min(_prevMinY, curMinY);
+                clearMaxX = Math.Max(_prevMaxX, curMaxX);
+                clearMaxY = Math.Max(_prevMaxY, curMaxY);
+            }
+
+            bool haveClearRegion = clearMinX < clearMaxX && clearMinY < clearMaxY;
+            if (haveClearRegion)
+                ClearRegionToOpaqueBlack(basePtr, stride, clearMinX, clearMinY, clearMaxX, clearMaxY);
+
+            // Pass 2 — actually blend. Bounds accumulators are unused here.
+            int dummyA = 0, dummyB = 0, dummyC = 0, dummyD = 0;
+            foreach (var col in _columns)
+                DrawColumn(basePtr, stride, col, cell, fgColorId, headColorId, fg, head,
+                    blend: true, ref dummyA, ref dummyB, ref dummyC, ref dummyD);
+
+            if (haveClearRegion)
+            {
+                frame.AddDirtyRect(new Int32Rect(
+                    clearMinX, clearMinY, clearMaxX - clearMinX, clearMaxY - clearMinY));
+            }
+
+            _prevMinX = curMinX; _prevMinY = curMinY; _prevMaxX = curMaxX; _prevMaxY = curMaxY;
+            _prevHadContent = curHasContent;
+            _forceFullClear = false;
         }
         finally
         {
@@ -167,18 +224,29 @@ public sealed class RainCanvas : FrameworkElement
         }
     }
 
-    private static unsafe void ClearToOpaqueBlack(byte* basePtr, int stride, int height)
+    private static unsafe void ClearRegionToOpaqueBlack(byte* basePtr, int stride,
+        int minX, int minY, int maxX, int maxY)
     {
         // Pbgra32, B=G=R=0, A=255 — as a little-endian uint that's 0xFF000000.
-        uint* row = (uint*)basePtr;
-        int rowPixels = stride / 4;
-        int totalPixels = rowPixels * height;
-        for (int i = 0; i < totalPixels; i++)
-            row[i] = 0xFF000000;
+        int rowWidth = maxX - minX;
+        for (int y = minY; y < maxY; y++)
+        {
+            uint* row = (uint*)(basePtr + y * stride) + minX;
+            for (int x = 0; x < rowWidth; x++)
+                row[x] = 0xFF000000;
+        }
     }
 
+    /// <summary>
+    /// Iterates every visible glyph in the column. When blend is false, only
+    /// expands the (minX,minY)-(maxX,maxY) bounds that WOULD be touched — no
+    /// pixel writes, no atlas lookups. When true, actually composites. Both
+    /// passes share the same geometry/clipping logic so they can't drift out
+    /// of sync with each other.
+    /// </summary>
     private unsafe void DrawColumn(byte* frameBase, int frameStride, GlyphColumn col, double cell,
-        int fgColorId, int headColorId, Color fg, Color head)
+        int fgColorId, int headColorId, Color fg, Color head, bool blend,
+        ref int minX, ref int minY, ref int maxX, ref int maxY)
     {
         double viewH = ActualHeight;
         // TrailLength, not Glyphs.Length — the array's capacity can exceed
@@ -206,16 +274,16 @@ public sealed class RainCanvas : FrameworkElement
 
                 if (_settings.ShowGlow)
                 {
-                    var whitePixels = _atlas.PixelsFor(col.Glyphs[0], GlyphAtlas.WhiteId, Colors.White);
-                    if (whitePixels is not null)
-                        BlendGlyph(frameBase, frameStride, _pixelWidth, _pixelHeight,
-                            whitePixels, cellPx, destX, destY, 0.35);
+                    byte[]? whitePixels = blend
+                        ? _atlas.PixelsFor(col.Glyphs[0], GlyphAtlas.WhiteId, Colors.White)
+                        : null;
+                    Touch(frameBase, frameStride, blend, whitePixels, cellPx, destX, destY, 0.35,
+                        ref minX, ref minY, ref maxX, ref maxY);
                 }
 
-                var pixels = _atlas.PixelsFor(col.Glyphs[0], colorId, color);
-                if (pixels is not null)
-                    BlendGlyph(frameBase, frameStride, _pixelWidth, _pixelHeight,
-                        pixels, cellPx, destX, destY, 1.0);
+                byte[]? pixels = blend ? _atlas.PixelsFor(col.Glyphs[0], colorId, color) : null;
+                Touch(frameBase, frameStride, blend, pixels, cellPx, destX, destY, 1.0,
+                    ref minX, ref minY, ref maxX, ref maxY);
             }
             else
             {
@@ -224,12 +292,30 @@ public sealed class RainCanvas : FrameworkElement
                 double alpha = Math.Min(1.0, baseAlpha * jitter * col.ColumnBrightness);
                 if (alpha <= 0.003) continue;
 
-                var pixels = _atlas.PixelsFor(col.Glyphs[i], fgColorId, fg);
-                if (pixels is not null)
-                    BlendGlyph(frameBase, frameStride, _pixelWidth, _pixelHeight,
-                        pixels, cellPx, destX, destY, alpha);
+                byte[]? pixels = blend ? _atlas.PixelsFor(col.Glyphs[i], fgColorId, fg) : null;
+                Touch(frameBase, frameStride, blend, pixels, cellPx, destX, destY, alpha,
+                    ref minX, ref minY, ref maxX, ref maxY);
             }
         }
+    }
+
+    private unsafe void Touch(byte* frameBase, int frameStride, bool blend, byte[]? glyphPixels,
+        int glyphSize, int destX, int destY, double alpha,
+        ref int minX, ref int minY, ref int maxX, ref int maxY)
+    {
+        int clippedMinX = Math.Max(0, destX);
+        int clippedMinY = Math.Max(0, destY);
+        int clippedMaxX = Math.Min(_pixelWidth, destX + glyphSize);
+        int clippedMaxY = Math.Min(_pixelHeight, destY + glyphSize);
+        if (clippedMinX >= clippedMaxX || clippedMinY >= clippedMaxY) return;
+
+        if (clippedMinX < minX) minX = clippedMinX;
+        if (clippedMinY < minY) minY = clippedMinY;
+        if (clippedMaxX > maxX) maxX = clippedMaxX;
+        if (clippedMaxY > maxY) maxY = clippedMaxY;
+
+        if (blend && glyphPixels is not null)
+            BlendGlyph(frameBase, frameStride, _pixelWidth, _pixelHeight, glyphPixels, glyphSize, destX, destY, alpha);
     }
 
     /// <summary>

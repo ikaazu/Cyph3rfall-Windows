@@ -1,18 +1,26 @@
 using System.Windows;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using Cyph3rfall.Models;
 // UseWPF + UseWindowsForms together pull in System.Drawing's implicit global
 // usings alongside WPF's, making these names ambiguous — alias them explicitly.
 using Color = System.Windows.Media.Color;
-using Point = System.Windows.Point;
 using Size = System.Windows.Size;
-using Brushes = System.Windows.Media.Brushes;
 
 namespace Cyph3rfall.Rendering;
 
 /// <summary>
 /// Renders the Matrix rain animation. Ported from the macOS app's
-/// Cyph3rfallView.swift, adapted to WPF's immediate-mode OnRender.
+/// Cyph3rfallView.swift, adapted to WPF.
+///
+/// Composites the entire frame into one WriteableBitmap on the CPU, then
+/// hands the GPU a single DrawImage call per frame. An earlier version drew
+/// every glyph as its own DrawingContext.DrawImage call — correct, but with
+/// hundreds of columns and dozens of trail glyphs each, that's thousands of
+/// individual GPU draw submissions per frame. Real hardware absorbs that
+/// fine; a virtualized display adapter (e.g. Parallels) pegged at 100% GPU
+/// while the CPU sat idle. This trades GPU draw-call count for CPU-side
+/// blending, which there's plenty of headroom for.
 ///
 /// Driven externally: the owning RainSessionService calls Tick(dt) every
 /// frame to advance physics, then InvalidateVisual() on a gated schedule to
@@ -35,6 +43,10 @@ public sealed class RainCanvas : FrameworkElement
     private readonly GlyphAtlas _atlas = new();
     private readonly List<GlyphColumn> _columns = new();
     private double _columnStep;
+
+    private WriteableBitmap? _frameBuffer;
+    private int _pixelWidth;
+    private int _pixelHeight;
 
     private static readonly Typeface MonoTypeface = new("Consolas");
 
@@ -108,44 +120,100 @@ public sealed class RainCanvas : FrameworkElement
         InvalidateVisual();
     }
 
-    protected override void OnRender(DrawingContext dc)
+    private void EnsureFrameBuffer()
     {
-        dc.DrawRectangle(Brushes.Black, null, new Rect(0, 0, ActualWidth, ActualHeight));
+        int w = Math.Max(1, (int)Math.Ceiling(ActualWidth));
+        int h = Math.Max(1, (int)Math.Ceiling(ActualHeight));
+        if (_frameBuffer is not null && _pixelWidth == w && _pixelHeight == h) return;
 
-        double cell = _settings.GlyphSize;
-        int fgColorId = (int)_settings.ColorPreset * 2;
-        int headColorId = (int)_settings.ColorPreset * 2 + 1;
-        Color fg = ColorPresetPalette.Foreground(_settings.ColorPreset);
-        Color head = ColorPresetPalette.Head(_settings.ColorPreset);
-
-        foreach (var col in _columns)
-            DrawColumn(dc, col, cell, fgColorId, headColorId, fg, head);
+        _pixelWidth = w;
+        _pixelHeight = h;
+        _frameBuffer = new WriteableBitmap(w, h, 96, 96, PixelFormats.Pbgra32, null);
     }
 
-    private void DrawColumn(DrawingContext dc, GlyphColumn col, double cell,
+    protected override void OnRender(DrawingContext dc)
+    {
+        EnsureFrameBuffer();
+        if (_frameBuffer is null) return;
+
+        ComposeFrame(_frameBuffer);
+        dc.DrawImage(_frameBuffer, new Rect(0, 0, ActualWidth, ActualHeight));
+    }
+
+    private unsafe void ComposeFrame(WriteableBitmap frame)
+    {
+        frame.Lock();
+        try
+        {
+            byte* basePtr = (byte*)frame.BackBuffer;
+            int stride = frame.BackBufferStride;
+
+            ClearToOpaqueBlack(basePtr, stride, _pixelHeight);
+
+            double cell = _settings.GlyphSize;
+            int fgColorId = (int)_settings.ColorPreset * 2;
+            int headColorId = (int)_settings.ColorPreset * 2 + 1;
+            Color fg = ColorPresetPalette.Foreground(_settings.ColorPreset);
+            Color head = ColorPresetPalette.Head(_settings.ColorPreset);
+
+            foreach (var col in _columns)
+                DrawColumn(basePtr, stride, col, cell, fgColorId, headColorId, fg, head);
+
+            frame.AddDirtyRect(new Int32Rect(0, 0, _pixelWidth, _pixelHeight));
+        }
+        finally
+        {
+            frame.Unlock();
+        }
+    }
+
+    private static unsafe void ClearToOpaqueBlack(byte* basePtr, int stride, int height)
+    {
+        // Pbgra32, B=G=R=0, A=255 — as a little-endian uint that's 0xFF000000.
+        uint* row = (uint*)basePtr;
+        int rowPixels = stride / 4;
+        int totalPixels = rowPixels * height;
+        for (int i = 0; i < totalPixels; i++)
+            row[i] = 0xFF000000;
+    }
+
+    private unsafe void DrawColumn(byte* frameBase, int frameStride, GlyphColumn col, double cell,
         int fgColorId, int headColorId, Color fg, Color head)
     {
         double viewH = ActualHeight;
         int count = col.Glyphs.Length;
+        int cellPx = _atlas.CellPixelSize;
 
         for (int i = 0; i < count; i++)
         {
             double glyphTop = col.HeadY - i * cell;
             if (glyphTop + cell <= 0 || glyphTop >= viewH) continue;
 
-            var rect = new Rect(col.X, glyphTop, _columnStep, cell);
+            int destX = (int)Math.Round(col.X);
+            int destY = (int)Math.Round(glyphTop);
 
             if (i == 0)
             {
-                // Head glyph — always full opacity.
+                // Head glyph — always full opacity. Glow is a same-size white
+                // underlay at partial opacity rather than a scaled/blurred
+                // halo — scaling would need resampling in the manual blend
+                // path below, which isn't worth the risk for this pass.
                 bool flash = col.FlashTimer > 0;
                 int colorId = flash ? GlyphAtlas.WhiteId : headColorId;
                 Color color = flash ? Colors.White : head;
 
                 if (_settings.ShowGlow)
-                    DrawGlowGlyph(dc, col.Glyphs[0], rect, colorId, color);
-                else
-                    DrawGlyph(dc, col.Glyphs[0], rect, colorId, color, 1.0);
+                {
+                    var whitePixels = _atlas.PixelsFor(col.Glyphs[0], GlyphAtlas.WhiteId, Colors.White);
+                    if (whitePixels is not null)
+                        BlendGlyph(frameBase, frameStride, _pixelWidth, _pixelHeight,
+                            whitePixels, cellPx, destX, destY, 0.35);
+                }
+
+                var pixels = _atlas.PixelsFor(col.Glyphs[0], colorId, color);
+                if (pixels is not null)
+                    BlendGlyph(frameBase, frameStride, _pixelWidth, _pixelHeight,
+                        pixels, cellPx, destX, destY, 1.0);
             }
             else
             {
@@ -153,48 +221,68 @@ public sealed class RainCanvas : FrameworkElement
                 double jitter = i < col.BrightnessJitter.Length ? col.BrightnessJitter[i] : 1.0;
                 double alpha = Math.Min(1.0, baseAlpha * jitter * col.ColumnBrightness);
                 if (alpha <= 0.003) continue;
-                DrawGlyph(dc, col.Glyphs[i], rect, fgColorId, fg, alpha);
+
+                var pixels = _atlas.PixelsFor(col.Glyphs[i], fgColorId, fg);
+                if (pixels is not null)
+                    BlendGlyph(frameBase, frameStride, _pixelWidth, _pixelHeight,
+                        pixels, cellPx, destX, destY, alpha);
             }
         }
     }
 
-    private void DrawGlyph(DrawingContext dc, char c, Rect rect, int colorId, Color color, double alpha)
-    {
-        var image = _atlas.ImageFor(c, colorId, color);
-        if (image is null) return;
-
-        if (alpha < 1.0) dc.PushOpacity(alpha);
-        dc.DrawImage(image, rect);
-        if (alpha < 1.0) dc.Pop();
-    }
-
     /// <summary>
-    /// Cheap halo effect for the head glyph only: draws the same cached bitmap
-    /// twice more at increasing size and decreasing opacity underneath the
-    /// sharp glyph. Avoids a true blur (WPF's software Effect pipeline doesn't
-    /// scale to hundreds of live glyphs at 60fps), while still reading as glow
-    /// since only one glyph per column pays the extra draw calls.
+    /// Alpha-blends a cached premultiplied-BGRA32 glyph (glyphSize x glyphSize)
+    /// into the frame buffer at (destX, destY), clipped to the frame buffer's
+    /// bounds, with an extra uniform opacity multiplier applied on top of each
+    /// pixel's own alpha. Standard "over" compositing for premultiplied alpha.
     /// </summary>
-    private void DrawGlowGlyph(DrawingContext dc, char c, Rect rect, int colorId, Color color)
+    private static unsafe void BlendGlyph(byte* frameBase, int frameStride, int frameWidth, int frameHeight,
+        byte[] glyphPixels, int glyphSize, int destX, int destY, double alpha)
     {
-        var image = _atlas.ImageFor(c, colorId, color);
-        if (image is null) return;
+        if (alpha <= 0.003 || glyphSize <= 0) return;
 
-        var center = new Point(rect.X + rect.Width / 2, rect.Y + rect.Height / 2);
+        int srcStartX = 0, srcStartY = 0;
+        int dstStartX = destX, dstStartY = destY;
+        int width = glyphSize, height = glyphSize;
 
-        DrawHalo(dc, image, center, rect.Width, rect.Height, 2.4, 0.12);
-        DrawHalo(dc, image, center, rect.Width, rect.Height, 1.7, 0.22);
-        dc.DrawImage(image, rect);
-    }
+        if (dstStartX < 0) { srcStartX = -dstStartX; width += dstStartX; dstStartX = 0; }
+        if (dstStartY < 0) { srcStartY = -dstStartY; height += dstStartY; dstStartY = 0; }
+        if (dstStartX + width > frameWidth) width = frameWidth - dstStartX;
+        if (dstStartY + height > frameHeight) height = frameHeight - dstStartY;
+        if (width <= 0 || height <= 0) return;
 
-    private static void DrawHalo(DrawingContext dc, ImageSource image, Point center,
-        double baseWidth, double baseHeight, double scale, double opacity)
-    {
-        double w = baseWidth * scale;
-        double h = baseHeight * scale;
-        var rect = new Rect(center.X - w / 2, center.Y - h / 2, w, h);
-        dc.PushOpacity(opacity);
-        dc.DrawImage(image, rect);
-        dc.Pop();
+        int glyphStride = glyphSize * 4;
+
+        fixed (byte* glyphBaseFixed = glyphPixels)
+        {
+            byte* glyphBase = glyphBaseFixed;
+            for (int row = 0; row < height; row++)
+            {
+                byte* srcRow = glyphBase + (srcStartY + row) * glyphStride + srcStartX * 4;
+                byte* dstRow = frameBase + (dstStartY + row) * frameStride + dstStartX * 4;
+
+                for (int col = 0; col < width; col++)
+                {
+                    byte srcA = srcRow[3];
+                    if (srcA != 0)
+                    {
+                        double effectiveA = (srcA / 255.0) * alpha;
+                        double invA = 1.0 - effectiveA;
+
+                        double sB = srcRow[0] * alpha;
+                        double sG = srcRow[1] * alpha;
+                        double sR = srcRow[2] * alpha;
+
+                        dstRow[0] = (byte)Math.Clamp(sB + dstRow[0] * invA, 0, 255);
+                        dstRow[1] = (byte)Math.Clamp(sG + dstRow[1] * invA, 0, 255);
+                        dstRow[2] = (byte)Math.Clamp(sR + dstRow[2] * invA, 0, 255);
+                        // dstRow[3] stays 255 — the frame buffer is always opaque.
+                    }
+
+                    srcRow += 4;
+                    dstRow += 4;
+                }
+            }
+        }
     }
 }

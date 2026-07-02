@@ -17,7 +17,12 @@
     <Description>Ambient digital rain screensaver for Windows.</Description>
     <Copyright>Copyright © 2026</Copyright>
     <Platforms>AnyCPU;x64</Platforms>
-    <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
+    <!--
+      Needed by RainCanvas's manual WriteableBitmap pixel blending — see
+      that file for why it composites frames on the CPU instead of issuing
+      one GPU draw call per glyph.
+    -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <Optimize>true</Optimize>
     <!--
       Per-Monitor V2 DPI awareness via the WinForms-preferred mechanism

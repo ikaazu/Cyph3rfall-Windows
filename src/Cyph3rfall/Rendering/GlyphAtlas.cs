@@ -12,9 +12,18 @@ using FlowDirection = System.Windows.FlowDirection;
 namespace Cyph3rfall.Rendering;
 
 /// <summary>
-/// Pre-renders each (glyph, colorID) pair into a RenderTargetBitmap so the hot
-/// draw path is a cheap bitmap blit rather than a per-frame text layout call.
-/// Ported from the macOS app's GlyphAtlas.swift (CGImage-based equivalent).
+/// Pre-renders each (glyph, colorID) pair into raw premultiplied-BGRA32 pixel
+/// bytes, once, so the hot path is a CPU-side per-pixel blend into a shared
+/// frame buffer (see RainCanvas) rather than a per-glyph GPU draw call.
+///
+/// Earlier versions of this atlas cached RenderTargetBitmap objects and drew
+/// each glyph as its own DrawingContext.DrawImage call — correct, but with
+/// hundreds of columns and dozens of trail glyphs each, that's thousands of
+/// individual GPU draw submissions per frame. On real hardware WPF absorbs
+/// that fine; under a virtualized display adapter (e.g. Parallels) the GPU
+/// pegs at 100% while the CPU sits idle. Caching raw bytes here lets
+/// RainCanvas composite an entire frame in managed memory and hand the GPU
+/// exactly one draw call.
 ///
 /// Color IDs mirror the macOS scheme, assigned by RainCanvas:
 ///   preset * 2      → foreground (trail) color for that preset
@@ -29,7 +38,11 @@ public sealed class GlyphAtlas
 
     private readonly record struct Key(char Char, int ColorId);
 
-    private readonly Dictionary<Key, RenderTargetBitmap> _cache = new();
+    // Pbgra32 (premultiplied BGRA, 4 bytes/pixel), CellPixelSize x CellPixelSize,
+    // row-major, stride = CellPixelSize * 4.
+    private readonly Dictionary<Key, byte[]> _cache = new();
+
+    public int CellPixelSize { get; private set; }
     private double _cellSize;
     private Typeface? _typeface;
     private double _fontSize;
@@ -42,18 +55,20 @@ public sealed class GlyphAtlas
     {
         if (cellSize == _cellSize && Equals(typeface, _typeface) && fontSize == _fontSize) return;
         _cellSize = cellSize;
+        CellPixelSize = (int)Math.Ceiling(cellSize);
         _typeface = typeface;
         _fontSize = fontSize;
         _cache.Clear();
     }
 
-    /// <summary>Discards all cached images. Call when color settings change.</summary>
+    /// <summary>Discards all cached glyphs. Call when color settings change.</summary>
     public void Invalidate() => _cache.Clear();
 
     /// <summary>
     /// Pre-renders all (char, colorID) pairs for the white flash slot and the
     /// given preset's foreground/head slots. Call before the first draw frame
-    /// so the atlas is warm and draw() never falls back to lazy rendering.
+    /// so the atlas is warm and the render loop never falls back to lazy
+    /// rendering mid-frame.
     /// </summary>
     public void PrewarmPreset(ColorPreset preset, IEnumerable<char> glyphs)
     {
@@ -61,22 +76,24 @@ public sealed class GlyphAtlas
         foreach (var c in glyphs)
         {
             if (!seen.Add(c)) continue;
-            _ = ImageFor(c, WhiteId, Colors.White);
-            _ = ImageFor(c, (int)preset * 2, ColorPresetPalette.Foreground(preset));
-            _ = ImageFor(c, (int)preset * 2 + 1, ColorPresetPalette.Head(preset));
+            _ = PixelsFor(c, WhiteId, Colors.White);
+            _ = PixelsFor(c, (int)preset * 2, ColorPresetPalette.Foreground(preset));
+            _ = PixelsFor(c, (int)preset * 2 + 1, ColorPresetPalette.Head(preset));
         }
     }
 
     /// <summary>
-    /// Returns the cached bitmap for this glyph + colorID, rendering it on
-    /// first call. Returns null only if the atlas hasn't been configured yet.
+    /// Returns the cached premultiplied-BGRA32 pixel bytes for this glyph +
+    /// colorID (CellPixelSize x CellPixelSize, stride = CellPixelSize * 4),
+    /// rendering it on first call. Returns null only if the atlas hasn't been
+    /// configured yet.
     /// </summary>
-    public RenderTargetBitmap? ImageFor(char c, int colorId, Color color)
+    public byte[]? PixelsFor(char c, int colorId, Color color)
     {
         var key = new Key(c, colorId);
         if (_cache.TryGetValue(key, out var hit)) return hit;
 
-        int size = (int)Math.Ceiling(_cellSize);
+        int size = CellPixelSize;
         if (size <= 0 || _typeface is null) return null;
 
         var visual = new DrawingVisual();
@@ -96,9 +113,12 @@ public sealed class GlyphAtlas
 
         var bitmap = new RenderTargetBitmap(size, size, 96, 96, PixelFormats.Pbgra32);
         bitmap.Render(visual);
-        bitmap.Freeze();
 
-        _cache[key] = bitmap;
-        return bitmap;
+        int stride = size * 4;
+        var pixels = new byte[stride * size];
+        bitmap.CopyPixels(pixels, stride, 0);
+
+        _cache[key] = pixels;
+        return pixels;
     }
 }

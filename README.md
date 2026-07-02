@@ -56,8 +56,9 @@ build-verified or run-verified:
 
 - **Multi-monitor DPI mapping** — `RainSessionService` maps `System.Windows.Forms.Screen.Bounds`
   (device pixels) directly onto WPF `Window.Left/Top/Width/Height` (DIPs). This is correct on
-  uniform-DPI setups. `app.manifest` declares Per-Monitor V2 DPI awareness, but window placement
-  on mixed-DPI multi-monitor rigs should be checked and adjusted if misaligned.
+  uniform-DPI setups. `ApplicationHighDpiMode=PerMonitorV2` in the `.csproj` declares Per-Monitor
+  V2 DPI awareness, but window placement on mixed-DPI multi-monitor rigs should be checked and
+  adjusted if misaligned.
 - **Glow rendering** — a cheap halo (three stacked bitmap blits at increasing scale/decreasing
   opacity) stands in for a true blur, since WPF's `Effect`/`DropShadowEffect` doesn't scale to
   hundreds of live glyphs at 60fps. Visual tuning of the halo scale/opacity constants in

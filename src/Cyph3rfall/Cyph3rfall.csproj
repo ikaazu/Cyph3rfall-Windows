@@ -19,12 +19,31 @@
     <Platforms>AnyCPU;x64</Platforms>
     <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
     <Optimize>true</Optimize>
-    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <!--
+      Per-Monitor V2 DPI awareness via the WinForms-preferred mechanism
+      instead of a hand-written app.manifest — UseWindowsForms's tooling
+      warns (WFAC010) if both are present, since it manages the manifest
+      itself when this property is set.
+    -->
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
   </PropertyGroup>
 
   <PropertyGroup Condition="'$(Configuration)'=='Debug'">
     <Optimize>false</Optimize>
     <DefineConstants>DEBUG;TRACE</DefineConstants>
   </PropertyGroup>
+
+  <!--
+    UseWindowsForms implicitly adds global usings for System.Drawing and
+    System.Windows.Forms project-wide, which collide with WPF's own type
+    names (Color, Point, Size, Brushes, KeyEventArgs, FlowDirection, ...).
+    Only TrayService.cs genuinely needs the WinForms/GDI+ types, and it
+    already imports them explicitly per-file, so it's unaffected by
+    removing these from the implicit global set.
+  -->
+  <ItemGroup>
+    <Using Remove="System.Drawing" />
+    <Using Remove="System.Windows.Forms" />
+  </ItemGroup>
 
 </Project>

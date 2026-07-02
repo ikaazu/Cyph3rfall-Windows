@@ -234,7 +234,16 @@ public sealed class RainCanvas : FrameworkElement
     /// Alpha-blends a cached premultiplied-BGRA32 glyph (glyphSize x glyphSize)
     /// into the frame buffer at (destX, destY), clipped to the frame buffer's
     /// bounds, with an extra uniform opacity multiplier applied on top of each
-    /// pixel's own alpha. Standard "over" compositing for premultiplied alpha.
+    /// pixel's own alpha. Standard "over" compositing for premultiplied alpha,
+    /// done in integer fixed-point (0-255 scale) rather than per-pixel double
+    /// math — at 4K with a few thousand glyphs per frame the floating-point
+    /// version was a measurable cost even after the GPU-draw-call fix.
+    ///
+    /// No clamping is needed: since premultiplied alpha guarantees each color
+    /// byte is never greater than the pixel's own alpha byte (srcRow[c] &lt;= srcA),
+    /// it follows that sB &lt;= srcA*scaledAlpha/255 = effA, and dstRow[c] &lt;= 255
+    /// so dstRow[c]*invA/255 &lt;= invA — meaning sB + dstRow[c]*invA/255 is always
+    /// &lt;= effA + invA == 255 exactly.
     /// </summary>
     private static unsafe void BlendGlyph(byte* frameBase, int frameStride, int frameWidth, int frameHeight,
         byte[] glyphPixels, int glyphSize, int destX, int destY, double alpha)
@@ -252,6 +261,7 @@ public sealed class RainCanvas : FrameworkElement
         if (width <= 0 || height <= 0) return;
 
         int glyphStride = glyphSize * 4;
+        int scaledAlpha = Math.Clamp((int)(alpha * 255.0 + 0.5), 0, 255);
 
         fixed (byte* glyphBaseFixed = glyphPixels)
         {
@@ -263,19 +273,19 @@ public sealed class RainCanvas : FrameworkElement
 
                 for (int col = 0; col < width; col++)
                 {
-                    byte srcA = srcRow[3];
+                    int srcA = srcRow[3];
                     if (srcA != 0)
                     {
-                        double effectiveA = (srcA / 255.0) * alpha;
-                        double invA = 1.0 - effectiveA;
+                        int effA = (srcA * scaledAlpha) / 255;
+                        int invA = 255 - effA;
 
-                        double sB = srcRow[0] * alpha;
-                        double sG = srcRow[1] * alpha;
-                        double sR = srcRow[2] * alpha;
+                        int sB = (srcRow[0] * scaledAlpha) / 255;
+                        int sG = (srcRow[1] * scaledAlpha) / 255;
+                        int sR = (srcRow[2] * scaledAlpha) / 255;
 
-                        dstRow[0] = (byte)Math.Clamp(sB + dstRow[0] * invA, 0, 255);
-                        dstRow[1] = (byte)Math.Clamp(sG + dstRow[1] * invA, 0, 255);
-                        dstRow[2] = (byte)Math.Clamp(sR + dstRow[2] * invA, 0, 255);
+                        dstRow[0] = (byte)(sB + (dstRow[0] * invA) / 255);
+                        dstRow[1] = (byte)(sG + (dstRow[1] * invA) / 255);
+                        dstRow[2] = (byte)(sR + (dstRow[2] * invA) / 255);
                         // dstRow[3] stays 255 — the frame buffer is always opaque.
                     }
 

@@ -1,6 +1,7 @@
 using System.Windows;
 using System.Windows.Media;
 using Cyph3rfall.Models;
+using Cyph3rfall.Rendering;
 using Cyph3rfall.Windows;
 
 namespace Cyph3rfall.Services;
@@ -14,12 +15,9 @@ namespace Cyph3rfall.Services;
 public sealed class RainSessionService
 {
     private readonly List<RainWindow> _windows = new();
+    private readonly FixedStepFrameScheduler _frameScheduler = new();
     private bool _isActive;
     private bool _stopping;
-    private TimeSpan? _lastFrameTime;
-    private TimeSpan _lastRenderTime;
-
-    private static readonly TimeSpan TargetFrameInterval = TimeSpan.FromSeconds(1.0 / 60.0);
 
     public bool IsActive => _isActive;
 
@@ -31,19 +29,17 @@ public sealed class RainSessionService
         if (_isActive) return;
         _isActive = true;
         _stopping = false;
-        _lastFrameTime = null;
-        _lastRenderTime = TimeSpan.Zero;
+        _frameScheduler.Reset();
 
-        // NOTE: Screen.Bounds is in device pixels; Window.Left/Top/Width/Height
-        // are in DIPs. This mapping is correct on uniform-DPI setups and should
-        // be verified on real mixed-DPI multi-monitor hardware (see app.manifest
-        // for the Per-Monitor V2 declaration this relies on).
-        foreach (var screen in System.Windows.Forms.Screen.AllScreens)
+        IEnumerable<System.Windows.Forms.Screen> screens = settings.PrimaryDisplayOnly
+            ? System.Windows.Forms.Screen.PrimaryScreen is { } primary
+                ? [primary]
+                : []
+            : System.Windows.Forms.Screen.AllScreens;
+
+        foreach (var screen in screens)
         {
-            var bounds = screen.Bounds;
-            var rect = new Rect(bounds.X, bounds.Y, bounds.Width, bounds.Height);
-
-            var window = new RainWindow(rect, settings);
+            var window = new RainWindow(screen.Bounds, settings);
             window.DismissRequested += OnAnyWindowDismissRequested;
             _windows.Add(window);
             window.ShowAndFadeIn();
@@ -68,21 +64,17 @@ public sealed class RainSessionService
     private void OnRendering(object? sender, EventArgs e)
     {
         var args = (RenderingEventArgs)e;
+        int steps = _frameScheduler.Advance(args.RenderingTime);
+        if (steps == 0) return;
 
-        double dt = _lastFrameTime is null
-            ? 1.0 / 60.0
-            : Math.Min((args.RenderingTime - _lastFrameTime.Value).TotalSeconds, 0.1);
-        _lastFrameTime = args.RenderingTime;
+        for (int step = 0; step < steps; step++)
+        {
+            foreach (var w in _windows)
+                w.Canvas.Tick(_frameScheduler.StepSeconds);
+        }
 
         foreach (var w in _windows)
-            w.Canvas.Tick(dt);
-
-        if (args.RenderingTime - _lastRenderTime >= TargetFrameInterval)
-        {
-            _lastRenderTime = args.RenderingTime;
-            foreach (var w in _windows)
-                w.Canvas.InvalidateVisual();
-        }
+            w.Canvas.InvalidateVisual();
     }
 
     public void Stop()

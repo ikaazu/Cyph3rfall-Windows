@@ -19,8 +19,8 @@ public partial class SettingsWindow : Window
     /// <summary>Populated when the user clicks OK; null otherwise.</summary>
     public Cyph3rfallSettings? Result { get; private set; }
 
-    // Fields not editable in this window (IdleTimeoutSeconds, PrimaryDisplayOnly,
-    // LaunchAtLogin) must be preserved from the original, not reset to defaults —
+    // Fields not editable in this window (IdleTimeoutSeconds and LaunchAtLogin)
+    // must be preserved from the original, not reset to defaults —
     // OkButton_Click applies its edits on top of this rather than Default.
     private readonly Cyph3rfallSettings _originalSettings;
 
@@ -71,6 +71,7 @@ public partial class SettingsWindow : Window
 
         GlowCheckbox.IsChecked = s.ShowGlow;
         DenseModeCheckbox.IsChecked = s.ClassicDenseMode;
+        PrimaryDisplayCheckbox.IsChecked = s.PrimaryDisplayOnly;
 
         _hotkeyVirtualKey = s.HotkeyVirtualKey;
         _hotkeyModifiers = s.HotkeyModifiers;
@@ -163,6 +164,7 @@ public partial class SettingsWindow : Window
             ColumnSpacingIndex = ColumnsNarrow.IsChecked == true ? 1 : 0,
             ShowGlow = GlowCheckbox.IsChecked == true,
             ClassicDenseMode = DenseModeCheckbox.IsChecked == true,
+            PrimaryDisplayOnly = PrimaryDisplayCheckbox.IsChecked == true,
             HotkeyVirtualKey = _hotkeyVirtualKey,
             HotkeyModifiers = _hotkeyModifiers,
         };

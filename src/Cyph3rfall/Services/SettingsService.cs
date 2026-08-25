@@ -10,9 +10,11 @@ namespace Cyph3rfall.Services;
 /// </summary>
 public sealed class SettingsService
 {
-    private static readonly string Dir = Path.Combine(
+    private static readonly string DefaultDirectory = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Cyph3rfall");
-    private static readonly string FilePath = Path.Combine(Dir, "settings.json");
+    private static readonly string DefaultFilePath = Path.Combine(DefaultDirectory, "settings.json");
+
+    private readonly string _filePath;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -20,12 +22,17 @@ public sealed class SettingsService
         Converters = { new JsonStringEnumConverter() }
     };
 
+    public SettingsService(string? filePath = null)
+    {
+        _filePath = filePath ?? DefaultFilePath;
+    }
+
     public Cyph3rfallSettings Load()
     {
         try
         {
-            if (!File.Exists(FilePath)) return Cyph3rfallSettings.Default;
-            var json = File.ReadAllText(FilePath);
+            if (!File.Exists(_filePath)) return Cyph3rfallSettings.Default;
+            var json = File.ReadAllText(_filePath);
             return JsonSerializer.Deserialize<Cyph3rfallSettings>(json, JsonOptions)
                    ?? Cyph3rfallSettings.Default;
         }
@@ -38,8 +45,9 @@ public sealed class SettingsService
 
     public void Save(Cyph3rfallSettings settings)
     {
-        Directory.CreateDirectory(Dir);
+        string? directory = Path.GetDirectoryName(_filePath);
+        if (!string.IsNullOrEmpty(directory)) Directory.CreateDirectory(directory);
         var json = JsonSerializer.Serialize(settings, JsonOptions);
-        File.WriteAllText(FilePath, json);
+        File.WriteAllText(_filePath, json);
     }
 }

@@ -64,6 +64,12 @@ public sealed class GlyphColumn
     // Per-slot brightness multiplier (0.78 .. 1.22) for an organic flicker.
     public double[] BrightnessJitter { get; private set; }
 
+    /// <summary>
+    /// Final per-slot opacity on a 0..255 scale. Capacity may exceed
+    /// TrailLength; only read [0, TrailLength).
+    /// </summary>
+    public byte[] TrailOpacities { get; private set; }
+
     // Persistent per-column dimming (0.55 .. 1.00) simulating rain depth.
     public double ColumnBrightness { get; }
 
@@ -91,8 +97,10 @@ public sealed class GlyphColumn
         TrailLength = tl;
         Glyphs = NewGlyphArray(tl);
         BrightnessJitter = NewJitterArray(tl);
+        TrailOpacities = new byte[tl];
         Speed = Lerp(60, 220, rnd.NextDouble()) * settings.SpeedMultiplier;
         HeadY = -rnd.NextDouble() * (viewHeight + cellSize * tl);
+        RecalculateTrailOpacities(tl);
     }
 
     public void Update(double dt)
@@ -107,7 +115,9 @@ public sealed class GlyphColumn
             // Bounded by TrailLength (logical length), not Glyphs.Length
             // (capacity) — the tail beyond TrailLength is stale/unused.
             Glyphs[rnd.Next(TrailLength)] = MatrixGlyphPool.Random();
-            BrightnessJitter[rnd.Next(TrailLength)] = Lerp(0.78, 1.22, rnd.NextDouble());
+            int jitterIndex = rnd.Next(TrailLength);
+            BrightnessJitter[jitterIndex] = Lerp(0.78, 1.22, rnd.NextDouble());
+            TrailOpacities[jitterIndex] = CalculateTrailOpacity(jitterIndex, TrailLength);
         }
 
         if (FlashTimer > 0)
@@ -150,9 +160,11 @@ public sealed class GlyphColumn
         {
             Glyphs = NewGlyphArray(newLength);
             BrightnessJitter = NewJitterArray(newLength);
+            TrailOpacities = new byte[newLength];
         }
 
         TrailLength = newLength;
+        RecalculateTrailOpacities(newLength);
     }
 
     private static char[] NewGlyphArray(int length)
@@ -167,6 +179,19 @@ public sealed class GlyphColumn
         var arr = new double[length];
         for (int i = 0; i < length; i++) arr[i] = Lerp(0.78, 1.22, System.Random.Shared.NextDouble());
         return arr;
+    }
+
+    private void RecalculateTrailOpacities(int count)
+    {
+        for (int i = 0; i < count; i++)
+            TrailOpacities[i] = CalculateTrailOpacity(i, count);
+    }
+
+    private byte CalculateTrailOpacity(int index, int count)
+    {
+        double fade = 1.0 - (double)index / count;
+        double alpha = Math.Min(1.0, fade * fade * BrightnessJitter[index] * ColumnBrightness);
+        return (byte)Math.Clamp((int)(alpha * 255.0 + 0.5), 0, 255);
     }
 
     private static double Lerp(double min, double max, double t) => min + (max - min) * t;

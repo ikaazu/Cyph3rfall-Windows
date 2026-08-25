@@ -79,6 +79,7 @@ public class GlyphColumnTests
             Assert.True(col.TrailLength <= col.Glyphs.Length,
                 "TrailLength must never exceed the allocated capacity.");
             Assert.Equal(col.Glyphs.Length, col.BrightnessJitter.Length);
+            Assert.Equal(col.Glyphs.Length, col.TrailOpacities.Length);
             Assert.True(col.Glyphs.Length >= previousCapacity,
                 "Capacity must never shrink across resets.");
             previousCapacity = col.Glyphs.Length;

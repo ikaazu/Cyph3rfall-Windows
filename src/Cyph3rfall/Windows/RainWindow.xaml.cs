@@ -1,5 +1,9 @@
+using System.ComponentModel;
+using System.Drawing;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media.Animation;
 using System.Windows.Threading;
 using Cyph3rfall.Models;
@@ -18,19 +22,24 @@ public partial class RainWindow : Window
     public RainCanvas Canvas { get; }
 
     private readonly DispatcherTimer _armTimer;
+    private readonly Rectangle _deviceBounds;
     private bool _armed;
 
     /// <summary>Raised on the first input event after the settle delay.</summary>
     public event EventHandler? DismissRequested;
 
-    public RainWindow(Rect screenBounds, Cyph3rfallSettings settings)
+    public RainWindow(Rectangle deviceBounds, Cyph3rfallSettings settings)
     {
         InitializeComponent();
+        _deviceBounds = deviceBounds;
 
-        Left = screenBounds.X;
-        Top = screenBounds.Y;
-        Width = screenBounds.Width;
-        Height = screenBounds.Height;
+        // The HWND is positioned in physical monitor coordinates immediately
+        // before it becomes visible. WPF's Left/Top/Width/Height are DIPs and
+        // cannot safely consume Screen.Bounds on mixed-DPI desktops.
+        Left = 0;
+        Top = 0;
+        Width = 1;
+        Height = 1;
 
         Canvas = new RainCanvas { Settings = settings, Opacity = 0 };
         Content = Canvas;
@@ -53,6 +62,7 @@ public partial class RainWindow : Window
     public void ShowAndFadeIn()
     {
         Show();
+        PlaceOnMonitor();
         _armTimer.Start();
 
         var anim = new DoubleAnimation(0, 1, TimeSpan.FromSeconds(1.5))
@@ -60,6 +70,22 @@ public partial class RainWindow : Window
             EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseInOut }
         };
         Canvas.BeginAnimation(OpacityProperty, anim);
+    }
+
+    private void PlaceOnMonitor()
+    {
+        nint handle = new WindowInteropHelper(this).EnsureHandle();
+        if (!NativeMethods.SetWindowPos(
+                handle,
+                nint.Zero,
+                _deviceBounds.X,
+                _deviceBounds.Y,
+                _deviceBounds.Width,
+                _deviceBounds.Height,
+                NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOACTIVATE))
+        {
+            throw new Win32Exception(Marshal.GetLastWin32Error());
+        }
     }
 
     public void FadeOutAndClose(Action onComplete)

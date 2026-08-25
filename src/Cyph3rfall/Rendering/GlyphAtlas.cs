@@ -12,18 +12,18 @@ using FlowDirection = System.Windows.FlowDirection;
 namespace Cyph3rfall.Rendering;
 
 /// <summary>
-/// Pre-renders each (glyph, colorID) pair into raw premultiplied-BGRA32 pixel
-/// bytes, once, so the hot path is a CPU-side per-pixel blend into a shared
-/// frame buffer (see RainCanvas) rather than a per-glyph GPU draw call.
+/// Pre-renders each (glyph, colorID) pair into compact visible runs of
+/// premultiplied-BGRA32 pixels, once, so the hot path is a CPU-side blend into
+/// a shared frame buffer (see RainCanvas) rather than a per-glyph GPU draw call.
 ///
 /// Earlier versions of this atlas cached RenderTargetBitmap objects and drew
 /// each glyph as its own DrawingContext.DrawImage call — correct, but with
 /// hundreds of columns and dozens of trail glyphs each, that's thousands of
 /// individual GPU draw submissions per frame. On real hardware WPF absorbs
 /// that fine; under a virtualized display adapter (e.g. Parallels) the GPU
-/// pegs at 100% while the CPU sits idle. Caching raw bytes here lets
-/// RainCanvas composite an entire frame in managed memory and hand the GPU
-/// exactly one draw call.
+/// pegs at 100% while the CPU sits idle. Caching compact runs here also avoids
+/// scanning each glyph cell's transparent border while RainCanvas composites
+/// the frame and hands the GPU exactly one draw call.
 ///
 /// Color IDs mirror the macOS scheme, assigned by RainCanvas:
 ///   preset * 2      → foreground (trail) color for that preset
@@ -38,9 +38,7 @@ public sealed class GlyphAtlas
 
     private readonly record struct Key(char Char, int ColorId);
 
-    // Pbgra32 (premultiplied BGRA, 4 bytes/pixel), CellPixelSize x CellPixelSize,
-    // row-major, stride = CellPixelSize * 4.
-    private readonly Dictionary<Key, byte[]> _cache = new();
+    private readonly Dictionary<Key, GlyphRaster> _cache = new();
 
     public int CellPixelSize { get; private set; }
     private double _cellSize;
@@ -76,19 +74,17 @@ public sealed class GlyphAtlas
         foreach (var c in glyphs)
         {
             if (!seen.Add(c)) continue;
-            _ = PixelsFor(c, WhiteId, Colors.White);
-            _ = PixelsFor(c, (int)preset * 2, ColorPresetPalette.Foreground(preset));
-            _ = PixelsFor(c, (int)preset * 2 + 1, ColorPresetPalette.Head(preset));
+            _ = RasterFor(c, WhiteId, Colors.White);
+            _ = RasterFor(c, (int)preset * 2, ColorPresetPalette.Foreground(preset));
+            _ = RasterFor(c, (int)preset * 2 + 1, ColorPresetPalette.Head(preset));
         }
     }
 
     /// <summary>
-    /// Returns the cached premultiplied-BGRA32 pixel bytes for this glyph +
-    /// colorID (CellPixelSize x CellPixelSize, stride = CellPixelSize * 4),
-    /// rendering it on first call. Returns null only if the atlas hasn't been
-    /// configured yet.
+    /// Returns the cached compact raster for this glyph + colorID, rendering it
+    /// on first call. Returns null only if the atlas hasn't been configured yet.
     /// </summary>
-    public byte[]? PixelsFor(char c, int colorId, Color color)
+    public GlyphRaster? RasterFor(char c, int colorId, Color color)
     {
         var key = new Key(c, colorId);
         if (_cache.TryGetValue(key, out var hit)) return hit;
@@ -118,7 +114,8 @@ public sealed class GlyphAtlas
         var pixels = new byte[stride * size];
         bitmap.CopyPixels(pixels, stride, 0);
 
-        _cache[key] = pixels;
-        return pixels;
+        var raster = GlyphRaster.FromPbgra32(pixels, size);
+        _cache[key] = raster;
+        return raster;
     }
 }

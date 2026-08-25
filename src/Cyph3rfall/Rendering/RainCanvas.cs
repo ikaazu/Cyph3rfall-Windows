@@ -21,18 +21,13 @@ namespace Cyph3rfall.Rendering;
 /// virtualized display adapter (100% GPU, idle CPU) even though real
 /// hardware absorbs it fine.
 ///
-/// Only the region that actually changed (this frame's glyphs, unioned with
-/// the previous frame's, since that's what needs erasing back to black) is
-/// cleared and marked dirty via WriteableBitmap.AddDirtyRect — marking the
-/// entire frame dirty every frame forces WPF to re-upload the whole bitmap
-/// as a GPU texture regardless of how little of it changed, which shows up
-/// as GPU/bandwidth pressure independent of how many glyphs are on screen
-/// (confirmed: lowering density did not reduce it before this fix).
+/// Changed areas are tracked in tiles for the current and previous frames,
+/// coalesced into upload rectangles, then cleared and marked dirty through
+/// WriteableBitmap.AddDirtyRect. Dense scenes fall back to one full-frame
+/// update when many small uploads would cost more.
 ///
-/// Driven externally: the owning RainSessionService calls Tick(dt) every
-/// frame to advance physics, then InvalidateVisual() on a gated schedule to
-/// trigger an actual redraw — mirrors the Mac app's shared CVDisplayLink
-/// tick-vs-redraw split.
+/// Driven externally: RainSessionService advances physics and redraws at a
+/// fixed 60 Hz regardless of the monitor compositor's callback rate.
 /// </summary>
 public sealed class RainCanvas : FrameworkElement
 {
@@ -54,17 +49,25 @@ public sealed class RainCanvas : FrameworkElement
     private WriteableBitmap? _frameBuffer;
     private int _pixelWidth;
     private int _pixelHeight;
+    private DpiScale _dpi = new(1.0, 1.0);
 
-    // Dirty-region tracking across frames — see class doc.
+    // Tiled dirty-region tracking across frames — see class doc.
     private bool _forceFullClear = true;
-    private bool _prevHadContent;
-    private int _prevMinX, _prevMinY, _prevMaxX, _prevMaxY;
+    private DirtyTileMap? _currentDirtyTiles;
+    private DirtyTileMap? _previousDirtyTiles;
+    private readonly List<Int32Rect> _dirtyRectangles = new();
 
     private static readonly Typeface MonoTypeface = new("Consolas");
 
     protected override void OnRenderSizeChanged(SizeChangedInfo info)
     {
         base.OnRenderSizeChanged(info);
+        Rebuild();
+    }
+
+    protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
+    {
+        base.OnDpiChanged(oldDpi, newDpi);
         Rebuild();
     }
 
@@ -81,10 +84,14 @@ public sealed class RainCanvas : FrameworkElement
 
     private void Rebuild()
     {
-        var size = new Size(ActualWidth, ActualHeight);
-        if (size.Width <= 0 || size.Height <= 0) return;
+        if (ActualWidth <= 0 || ActualHeight <= 0) return;
 
-        double cell = _settings.GlyphSize;
+        _dpi = VisualTreeHelper.GetDpi(this);
+        var pixelSize = RenderPixelSize.FromDips(
+            ActualWidth, ActualHeight, _dpi.DpiScaleX, _dpi.DpiScaleY);
+        var size = new Size(pixelSize.Width, pixelSize.Height);
+
+        double cell = _settings.GlyphSize * _dpi.DpiScaleY;
         double spacingMultiplier = _settings.ColumnSpacingIndex == 0 ? 1.00 : 0.75;
         double colStep = Math.Ceiling(cell * spacingMultiplier);
         _columnStep = colStep;
@@ -106,7 +113,7 @@ public sealed class RainCanvas : FrameworkElement
         {
             Density = effectiveDensity,
             TrailLength = effectiveTrailLength,
-            SpeedMultiplier = effectiveSpeed,
+            SpeedMultiplier = effectiveSpeed * _dpi.DpiScaleY,
         };
 
         // Density 0..1 = probability a slot gets one stream.
@@ -137,13 +144,24 @@ public sealed class RainCanvas : FrameworkElement
 
     private void EnsureFrameBuffer()
     {
-        int w = Math.Max(1, (int)Math.Ceiling(ActualWidth));
-        int h = Math.Max(1, (int)Math.Ceiling(ActualHeight));
+        _dpi = VisualTreeHelper.GetDpi(this);
+        var size = RenderPixelSize.FromDips(
+            ActualWidth, ActualHeight, _dpi.DpiScaleX, _dpi.DpiScaleY);
+        int w = size.Width;
+        int h = size.Height;
         if (_frameBuffer is not null && _pixelWidth == w && _pixelHeight == h) return;
 
         _pixelWidth = w;
         _pixelHeight = h;
-        _frameBuffer = new WriteableBitmap(w, h, 96, 96, PixelFormats.Pbgra32, null);
+        _frameBuffer = new WriteableBitmap(
+            w,
+            h,
+            _dpi.PixelsPerInchX,
+            _dpi.PixelsPerInchY,
+            PixelFormats.Pbgra32,
+            null);
+        _currentDirtyTiles = new DirtyTileMap(w, h);
+        _previousDirtyTiles = new DirtyTileMap(w, h);
         _forceFullClear = true;
     }
 
@@ -164,58 +182,51 @@ public sealed class RainCanvas : FrameworkElement
             byte* basePtr = (byte*)frame.BackBuffer;
             int stride = frame.BackBufferStride;
 
-            double cell = _settings.GlyphSize;
+            double cell = _settings.GlyphSize * _dpi.DpiScaleY;
             int fgColorId = (int)_settings.ColorPreset * 2;
             int headColorId = (int)_settings.ColorPreset * 2 + 1;
             Color fg = ColorPresetPalette.Foreground(_settings.ColorPreset);
             Color head = ColorPresetPalette.Head(_settings.ColorPreset);
 
-            // Pass 1 — bounds only (cheap: no pixel writes, no atlas lookups)
-            // so we know how big a region actually needs clearing/redrawing
-            // before touching any pixels.
-            int curMinX = int.MaxValue, curMinY = int.MaxValue;
-            int curMaxX = int.MinValue, curMaxY = int.MinValue;
+            if (_currentDirtyTiles is null || _previousDirtyTiles is null) return;
+
+            // Pass 1 — mark tiles occupied by the current frame. The union of
+            // current and previous tiles covers both drawing and erasure.
+            _currentDirtyTiles.Clear();
             foreach (var col in _columns)
                 DrawColumn(basePtr, stride, col, cell, fgColorId, headColorId, fg, head,
-                    blend: false, ref curMinX, ref curMinY, ref curMaxX, ref curMaxY);
+                    blend: false, _currentDirtyTiles);
 
-            bool curHasContent = curMinX < curMaxX && curMinY < curMaxY;
-
-            int clearMinX, clearMinY, clearMaxX, clearMaxY;
-            if (_forceFullClear || !_prevHadContent)
-            {
-                clearMinX = 0; clearMinY = 0; clearMaxX = _pixelWidth; clearMaxY = _pixelHeight;
-            }
-            else if (!curHasContent)
-            {
-                clearMinX = _prevMinX; clearMinY = _prevMinY; clearMaxX = _prevMaxX; clearMaxY = _prevMaxY;
-            }
+            _dirtyRectangles.Clear();
+            if (_forceFullClear)
+                _dirtyRectangles.Add(new Int32Rect(0, 0, _pixelWidth, _pixelHeight));
             else
+                _currentDirtyTiles.WriteUnionRectangles(_previousDirtyTiles, _dirtyRectangles);
+
+            // Many tile uploads cost more than one contiguous upload once most
+            // of the frame is dirty, so dense scenes deliberately fall back.
+            long dirtyArea = 0;
+            foreach (var rectangle in _dirtyRectangles)
+                dirtyArea += (long)rectangle.Width * rectangle.Height;
+            long frameArea = (long)_pixelWidth * _pixelHeight;
+            if (_dirtyRectangles.Count > 128 || dirtyArea * 10 >= frameArea * 7)
             {
-                clearMinX = Math.Min(_prevMinX, curMinX);
-                clearMinY = Math.Min(_prevMinY, curMinY);
-                clearMaxX = Math.Max(_prevMaxX, curMaxX);
-                clearMaxY = Math.Max(_prevMaxY, curMaxY);
+                _dirtyRectangles.Clear();
+                _dirtyRectangles.Add(new Int32Rect(0, 0, _pixelWidth, _pixelHeight));
             }
 
-            bool haveClearRegion = clearMinX < clearMaxX && clearMinY < clearMaxY;
-            if (haveClearRegion)
-                ClearRegionToOpaqueBlack(basePtr, stride, clearMinX, clearMinY, clearMaxX, clearMaxY);
+            foreach (var rectangle in _dirtyRectangles)
+                ClearRegionToOpaqueBlack(basePtr, stride, rectangle);
 
             // Pass 2 — actually blend. Bounds accumulators are unused here.
-            int dummyA = 0, dummyB = 0, dummyC = 0, dummyD = 0;
             foreach (var col in _columns)
                 DrawColumn(basePtr, stride, col, cell, fgColorId, headColorId, fg, head,
-                    blend: true, ref dummyA, ref dummyB, ref dummyC, ref dummyD);
+                    blend: true, dirtyTiles: null);
 
-            if (haveClearRegion)
-            {
-                frame.AddDirtyRect(new Int32Rect(
-                    clearMinX, clearMinY, clearMaxX - clearMinX, clearMaxY - clearMinY));
-            }
+            foreach (var rectangle in _dirtyRectangles)
+                frame.AddDirtyRect(rectangle);
 
-            _prevMinX = curMinX; _prevMinY = curMinY; _prevMaxX = curMaxX; _prevMaxY = curMaxY;
-            _prevHadContent = curHasContent;
+            (_currentDirtyTiles, _previousDirtyTiles) = (_previousDirtyTiles, _currentDirtyTiles);
             _forceFullClear = false;
         }
         finally
@@ -224,15 +235,13 @@ public sealed class RainCanvas : FrameworkElement
         }
     }
 
-    private static unsafe void ClearRegionToOpaqueBlack(byte* basePtr, int stride,
-        int minX, int minY, int maxX, int maxY)
+    private static unsafe void ClearRegionToOpaqueBlack(byte* basePtr, int stride, Int32Rect rectangle)
     {
         // Pbgra32, B=G=R=0, A=255 — as a little-endian uint that's 0xFF000000.
-        int rowWidth = maxX - minX;
-        for (int y = minY; y < maxY; y++)
+        for (int y = rectangle.Y; y < rectangle.Y + rectangle.Height; y++)
         {
-            uint* row = (uint*)(basePtr + y * stride) + minX;
-            for (int x = 0; x < rowWidth; x++)
+            uint* row = (uint*)(basePtr + y * stride) + rectangle.X;
+            for (int x = 0; x < rectangle.Width; x++)
                 row[x] = 0xFF000000;
         }
     }
@@ -246,9 +255,9 @@ public sealed class RainCanvas : FrameworkElement
     /// </summary>
     private unsafe void DrawColumn(byte* frameBase, int frameStride, GlyphColumn col, double cell,
         int fgColorId, int headColorId, Color fg, Color head, bool blend,
-        ref int minX, ref int minY, ref int maxX, ref int maxY)
+        DirtyTileMap? dirtyTiles)
     {
-        double viewH = ActualHeight;
+        double viewH = _pixelHeight;
         // TrailLength, not Glyphs.Length — the array's capacity can exceed
         // the logical trail length (see GlyphColumn.Reset).
         int count = col.TrailLength;
@@ -274,34 +283,32 @@ public sealed class RainCanvas : FrameworkElement
 
                 if (_settings.ShowGlow)
                 {
-                    byte[]? whitePixels = blend
-                        ? _atlas.PixelsFor(col.Glyphs[0], GlyphAtlas.WhiteId, Colors.White)
+                    GlyphRaster? whiteRaster = blend
+                        ? _atlas.RasterFor(col.Glyphs[0], GlyphAtlas.WhiteId, Colors.White)
                         : null;
-                    Touch(frameBase, frameStride, blend, whitePixels, cellPx, destX, destY, 0.35,
-                        ref minX, ref minY, ref maxX, ref maxY);
+                    Touch(frameBase, frameStride, blend, whiteRaster, cellPx, destX, destY, 89,
+                        dirtyTiles);
                 }
 
-                byte[]? pixels = blend ? _atlas.PixelsFor(col.Glyphs[0], colorId, color) : null;
-                Touch(frameBase, frameStride, blend, pixels, cellPx, destX, destY, 1.0,
-                    ref minX, ref minY, ref maxX, ref maxY);
+                GlyphRaster? raster = blend ? _atlas.RasterFor(col.Glyphs[0], colorId, color) : null;
+                Touch(frameBase, frameStride, blend, raster, cellPx, destX, destY, 255,
+                    dirtyTiles);
             }
             else
             {
-                double baseAlpha = Math.Max(0, Math.Pow(1.0 - (double)i / count, 2));
-                double jitter = i < col.BrightnessJitter.Length ? col.BrightnessJitter[i] : 1.0;
-                double alpha = Math.Min(1.0, baseAlpha * jitter * col.ColumnBrightness);
-                if (alpha <= 0.003) continue;
+                byte opacity = col.TrailOpacities[i];
+                if (opacity == 0) continue;
 
-                byte[]? pixels = blend ? _atlas.PixelsFor(col.Glyphs[i], fgColorId, fg) : null;
-                Touch(frameBase, frameStride, blend, pixels, cellPx, destX, destY, alpha,
-                    ref minX, ref minY, ref maxX, ref maxY);
+                GlyphRaster? raster = blend ? _atlas.RasterFor(col.Glyphs[i], fgColorId, fg) : null;
+                Touch(frameBase, frameStride, blend, raster, cellPx, destX, destY, opacity,
+                    dirtyTiles);
             }
         }
     }
 
-    private unsafe void Touch(byte* frameBase, int frameStride, bool blend, byte[]? glyphPixels,
-        int glyphSize, int destX, int destY, double alpha,
-        ref int minX, ref int minY, ref int maxX, ref int maxY)
+    private unsafe void Touch(byte* frameBase, int frameStride, bool blend, GlyphRaster? glyphRaster,
+        int glyphSize, int destX, int destY, byte opacity,
+        DirtyTileMap? dirtyTiles)
     {
         int clippedMinX = Math.Max(0, destX);
         int clippedMinY = Math.Max(0, destY);
@@ -309,17 +316,18 @@ public sealed class RainCanvas : FrameworkElement
         int clippedMaxY = Math.Min(_pixelHeight, destY + glyphSize);
         if (clippedMinX >= clippedMaxX || clippedMinY >= clippedMaxY) return;
 
-        if (clippedMinX < minX) minX = clippedMinX;
-        if (clippedMinY < minY) minY = clippedMinY;
-        if (clippedMaxX > maxX) maxX = clippedMaxX;
-        if (clippedMaxY > maxY) maxY = clippedMaxY;
+        dirtyTiles?.Mark(new Int32Rect(
+            clippedMinX,
+            clippedMinY,
+            clippedMaxX - clippedMinX,
+            clippedMaxY - clippedMinY));
 
-        if (blend && glyphPixels is not null)
-            BlendGlyph(frameBase, frameStride, _pixelWidth, _pixelHeight, glyphPixels, glyphSize, destX, destY, alpha);
+        if (blend && glyphRaster is not null)
+            BlendGlyph(frameBase, frameStride, _pixelWidth, _pixelHeight, glyphRaster, destX, destY, opacity);
     }
 
     /// <summary>
-    /// Alpha-blends a cached premultiplied-BGRA32 glyph (glyphSize x glyphSize)
+    /// Alpha-blends the visible runs of a cached premultiplied-BGRA32 glyph
     /// into the frame buffer at (destX, destY), clipped to the frame buffer's
     /// bounds, with an extra uniform opacity multiplier applied on top of each
     /// pixel's own alpha. Standard "over" compositing for premultiplied alpha,
@@ -334,32 +342,34 @@ public sealed class RainCanvas : FrameworkElement
     /// &lt;= effA + invA == 255 exactly.
     /// </summary>
     private static unsafe void BlendGlyph(byte* frameBase, int frameStride, int frameWidth, int frameHeight,
-        byte[] glyphPixels, int glyphSize, int destX, int destY, double alpha)
+        GlyphRaster glyph, int destX, int destY, byte scaledAlpha)
     {
-        if (alpha <= 0.003 || glyphSize <= 0) return;
+        if (scaledAlpha == 0 || glyph.Runs.Length == 0) return;
 
-        int srcStartX = 0, srcStartY = 0;
-        int dstStartX = destX, dstStartY = destY;
-        int width = glyphSize, height = glyphSize;
-
-        if (dstStartX < 0) { srcStartX = -dstStartX; width += dstStartX; dstStartX = 0; }
-        if (dstStartY < 0) { srcStartY = -dstStartY; height += dstStartY; dstStartY = 0; }
-        if (dstStartX + width > frameWidth) width = frameWidth - dstStartX;
-        if (dstStartY + height > frameHeight) height = frameHeight - dstStartY;
-        if (width <= 0 || height <= 0) return;
-
-        int glyphStride = glyphSize * 4;
-        int scaledAlpha = Math.Clamp((int)(alpha * 255.0 + 0.5), 0, 255);
-
-        fixed (byte* glyphBaseFixed = glyphPixels)
+        fixed (byte* glyphBase = glyph.Pixels)
         {
-            byte* glyphBase = glyphBaseFixed;
-            for (int row = 0; row < height; row++)
+            foreach (var run in glyph.Runs)
             {
-                byte* srcRow = glyphBase + (srcStartY + row) * glyphStride + srcStartX * 4;
-                byte* dstRow = frameBase + (dstStartY + row) * frameStride + dstStartX * 4;
+                int targetY = destY + run.Y;
+                if ((uint)targetY >= (uint)frameHeight) continue;
 
-                for (int col = 0; col < width; col++)
+                int sourceSkip = 0;
+                int targetX = destX + run.X;
+                int length = run.Length;
+                if (targetX < 0)
+                {
+                    sourceSkip = -targetX;
+                    length -= sourceSkip;
+                    targetX = 0;
+                }
+                if (targetX + length > frameWidth)
+                    length = frameWidth - targetX;
+                if (length <= 0) continue;
+
+                byte* srcRow = glyphBase + run.PixelOffset + sourceSkip * 4;
+                byte* dstRow = frameBase + targetY * frameStride + targetX * 4;
+
+                for (int col = 0; col < length; col++)
                 {
                     int srcA = srcRow[3];
                     if (srcA != 0)

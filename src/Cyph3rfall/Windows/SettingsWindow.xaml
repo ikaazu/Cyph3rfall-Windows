@@ -16,6 +16,7 @@
       <RowDefinition Height="Auto"/> <!-- Column spacing -->
       <RowDefinition Height="Auto"/> <!-- Glow -->
       <RowDefinition Height="Auto"/> <!-- Dense mode -->
+      <RowDefinition Height="Auto"/> <!-- Displays -->
       <RowDefinition Height="Auto"/> <!-- Hotkey -->
       <RowDefinition Height="20"/>
       <RowDefinition Height="Auto"/> <!-- Buttons -->
@@ -92,7 +93,10 @@
     <CheckBox x:Name="DenseModeCheckbox" Grid.Row="7" Margin="0,0,0,14"
               Content="Classic dense mode"/>
 
-    <StackPanel Grid.Row="8" Margin="0,0,0,4">
+    <CheckBox x:Name="PrimaryDisplayCheckbox" Grid.Row="8" Margin="0,0,0,14"
+              Content="Show only on the primary display"/>
+
+    <StackPanel Grid.Row="9" Margin="0,0,0,4">
       <TextBlock Text="Shortcut"/>
       <DockPanel>
         <Button x:Name="RecordHotkeyButton" DockPanel.Dock="Right" Width="80"
@@ -103,7 +107,7 @@
       </DockPanel>
     </StackPanel>
 
-    <StackPanel Grid.Row="10" Orientation="Horizontal" HorizontalAlignment="Right">
+    <StackPanel Grid.Row="11" Orientation="Horizontal" HorizontalAlignment="Right">
       <Button x:Name="CancelButton" Content="Cancel" Width="80" Margin="0,0,8,0"
               Click="CancelButton_Click"/>
       <Button x:Name="OkButton" Content="OK" Width="80" IsDefault="True"

@@ -8,16 +8,12 @@ namespace Cyph3rfall.Tests;
 
 public class SettingsServiceTests
 {
-    private static readonly string FilePath = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-        "Cyph3rfall", "settings.json");
-
     [Fact]
     public void Load_MissingFile_ReturnsDefaults()
     {
-        DeleteSettingsFileIfExists();
+        string filePath = NewTemporaryFilePath();
 
-        var loaded = new SettingsService().Load();
+        var loaded = new SettingsService(filePath).Load();
 
         Assert.Equal(Cyph3rfallSettings.Default, loaded);
     }
@@ -25,7 +21,8 @@ public class SettingsServiceTests
     [Fact]
     public void SaveThenLoad_RoundTripsAllFields()
     {
-        var service = new SettingsService();
+        string filePath = NewTemporaryFilePath();
+        var service = new SettingsService(filePath);
         var original = new Cyph3rfallSettings
         {
             GlyphSize = 20,
@@ -51,32 +48,38 @@ public class SettingsServiceTests
         }
         finally
         {
-            DeleteSettingsFileIfExists();
+            DeleteTemporaryDirectory(filePath);
         }
     }
 
     [Fact]
     public void Load_CorruptFile_FallsBackToDefaults()
     {
-        var dir = Path.GetDirectoryName(FilePath)!;
+        string filePath = NewTemporaryFilePath();
+        var dir = Path.GetDirectoryName(filePath)!;
         Directory.CreateDirectory(dir);
 
         try
         {
-            File.WriteAllText(FilePath, "{ not valid json ]]]");
+            File.WriteAllText(filePath, "{ not valid json ]]]");
 
-            var loaded = new SettingsService().Load();
+            var loaded = new SettingsService(filePath).Load();
 
             Assert.Equal(Cyph3rfallSettings.Default, loaded);
         }
         finally
         {
-            DeleteSettingsFileIfExists();
+            DeleteTemporaryDirectory(filePath);
         }
     }
 
-    private static void DeleteSettingsFileIfExists()
+    private static string NewTemporaryFilePath()
+        => Path.Combine(Path.GetTempPath(), "Cyph3rfall.Tests", Guid.NewGuid().ToString("N"), "settings.json");
+
+    private static void DeleteTemporaryDirectory(string filePath)
     {
-        if (File.Exists(FilePath)) File.Delete(FilePath);
+        string? directory = Path.GetDirectoryName(filePath);
+        if (directory is not null && Directory.Exists(directory))
+            Directory.Delete(directory, recursive: true);
     }
 }

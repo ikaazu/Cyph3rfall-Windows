@@ -1,7 +1,7 @@
 # Cyph3rfall for Windows
 
 A minimal Windows 11 port of [Cyph3rfall](https://cyph3rfall.app), the macOS ambient Matrix-rain
-screensaver. C#/.NET 8, WPF, no third-party dependencies.
+screensaver. C#/.NET 10, WPF, no third-party runtime dependencies.
 
 ---
 
@@ -23,7 +23,7 @@ Chromafall, Spectrafall — same tier as the macOS app's post-v1.0 polish.
 ## Requirements
 
 - Windows 11 (Windows 10 should work but is untested)
-- .NET 8 SDK (Desktop workload) to build
+- .NET 10 SDK (selected by the repository's `global.json`)
 - No admin rights required for normal operation
 
 ---
@@ -46,14 +46,35 @@ Run the app:
 dotnet run --project src/Cyph3rfall
 ```
 
+### Windows publish profiles
+
+Build and measure every supported Windows x64 package:
+
+```powershell
+.\scripts\Publish-Windows.ps1
+```
+
+The script writes builds under `artifacts/publish/` and records build time, file count, size,
+executable hash, and output location in `publish-metrics.json`.
+
+| Profile | Purpose |
+|---|---|
+| `FrameworkDependent` | Small developer build; requires the .NET 10 Desktop Runtime |
+| `Portable` | Uncompressed, self-contained single executable |
+| `PortableCompressed` | Smaller portable executable; trades some startup work for size |
+| `PortableReadyToRun` | Startup experiment with ahead-of-time compiled assemblies |
+
+Use `-Profile PortableCompressed` to build one profile. Sign only after publishing because any
+later change invalidates the executable signature.
+
 ---
 
 ## Known items to verify on real hardware
 
 Confirmed working: build is clean, all unit tests pass, and rain renders smoothly with no
 crashes, verified both in a Windows 11 VM (Parallels on Apple Silicon) and on real hardware
-(Ryzen 7 5800X + RTX 3080, 4K). Three distinct performance issues were found and fixed along the
-way — see `Rendering/RainCanvas.cs` and the git history for detail on each:
+(Ryzen 7 5800X + RTX 3080, 4K). The Windows renderer includes six complementary performance and
+platform adaptations — see `Rendering/RainCanvas.cs` and the git history for implementation detail:
 
 1. **Per-glyph GPU draw calls** — the original approach drew every glyph as its own
    `DrawingContext.DrawImage` call. With hundreds of columns and dozens of trail glyphs each,
@@ -68,8 +89,16 @@ way — see `Rendering/RainCanvas.cs` and the git history for detail on each:
 3. **Whole-frame GPU texture upload every frame** — `WriteableBitmap.AddDirtyRect` was called on
    the entire frame buffer every frame regardless of how little changed, forcing a ~33MB re-upload
    at 4K on every frame, independent of density (confirmed: this didn't improve even at 10%
-   density, and showed as GPU load rather than CPU). Fixed by tracking the union of this frame's
-   and the previous frame's touched region and only clearing/uploading that.
+   density, and showed as GPU load rather than CPU). Fixed with 64-pixel dirty tiles for the
+   current and previous frames; dense scenes fall back to one upload when that is cheaper.
+4. **Refresh-rate-dependent simulation work** — the compositor callback follows display refresh,
+   so a 240 Hz monitor previously advanced columns four times as often as the 60 FPS output
+   required. A fixed-step scheduler now advances and redraws together at 60 Hz with bounded catch-up.
+5. **Transparent glyph scanning** — the original atlas stored every pixel in each square glyph
+   cell. It now stores only visible premultiplied-BGRA row runs, and trail opacity is precomputed
+   when a column changes rather than recalculated for every glyph every frame.
+6. **Mixed-DPI monitor mapping** — monitor rectangles are applied to HWNDs in physical pixels,
+   while every canvas sizes its framebuffer and animation geometry for its monitor's actual DPI.
 
 Also identified, not a code bug: enabling **HDR** on the display caused a distinct flickering
 artifact on top of the above — Windows' compositor does extra tone-mapping for SDR content (this
@@ -82,11 +111,6 @@ variance for a continuous animation on a general-purpose (non-realtime) OS.
 
 Still unverified:
 
-- **Multi-monitor DPI mapping** — `RainSessionService` maps `System.Windows.Forms.Screen.Bounds`
-  (device pixels) directly onto WPF `Window.Left/Top/Width/Height` (DIPs). This is correct on
-  uniform-DPI setups. `ApplicationHighDpiMode=PerMonitorV2` in the `.csproj` declares Per-Monitor
-  V2 DPI awareness, but window placement on mixed-DPI multi-monitor rigs should be checked and
-  adjusted if misaligned.
 - **Glow rendering** — simplified to a same-size white underlay at partial opacity behind the head
   glyph, not a true blur (the earlier scaled halo approach was dropped along with the per-glyph
   GPU draw calls fixed above). Worth a visual pass to see if it reads as "glow" convincingly
@@ -104,18 +128,16 @@ Still unverified:
 
 ## Architecture notes
 
-- `Rendering/GlyphAtlas.cs` pre-renders each (character, color) pair once into raw
-  premultiplied-BGRA32 pixel bytes and caches them — mirrors the macOS app's `GlyphAtlas.swift`
-  (CGImage-based) in intent, but caches raw pixels instead of GPU-backed bitmaps.
+- `Rendering/GlyphAtlas.cs` pre-renders each (character, color) pair once into compact visible
+  premultiplied-BGRA32 row runs and caches them — mirrors the macOS app's `GlyphAtlas.swift`
+  (CGImage-based) in intent without scanning transparent pixels in the hot loop.
 - `Rendering/RainCanvas.cs` composites a frame into one `WriteableBitmap` via manual unsafe
   pointer blending in integer fixed-point (premultiplied-alpha "over" compositing), then issues a
-  single `DrawingContext.DrawImage` call per frame. `ComposeFrame` runs a cheap bounds-only pass
-  first to find the union of this frame's and the previous frame's touched region, and only
-  clears/redraws/marks-dirty that region rather than the whole canvas — see the "Known items"
-  section above for why (whole-frame `AddDirtyRect` forces a full GPU texture re-upload every
-  frame regardless of how little changed).
+  single `DrawingContext.DrawImage` call per frame. `ComposeFrame` tracks dirty tiles for the
+  current and previous frames, coalesces adjacent tiles, and switches to a full update when tile
+  coverage or rectangle count makes that cheaper.
 - `Services/RainSessionService.cs` drives every monitor's `RainCanvas` from a single
-  `CompositionTarget.Rendering` subscription — mirrors the macOS app's shared `CVDisplayLink`
-  (one display link ticking every view, not one per screen).
+  `CompositionTarget.Rendering` subscription through a fixed 60 Hz scheduler — mirrors the macOS
+  app's shared `CVDisplayLink` while avoiding extra work on high-refresh monitors.
 - `NativeMethods.cs` holds every Win32 P/Invoke declaration in one place, matching the sibling
   [SaverSwitch](../SaverSwitch) project's convention.

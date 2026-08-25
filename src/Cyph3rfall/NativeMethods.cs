@@ -14,6 +14,22 @@ internal static class NativeMethods
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool DestroyIcon(nint hIcon);
 
+    // ── Physical monitor window placement ───────────────────────────────────
+
+    public const uint SWP_NOZORDER = 0x0004;
+    public const uint SWP_NOACTIVATE = 0x0010;
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool SetWindowPos(
+        nint hWnd,
+        nint hWndInsertAfter,
+        int x,
+        int y,
+        int width,
+        int height,
+        uint flags);
+
     // ── Global hotkey modifiers (RegisterHotKey fsModifiers) ─────────────────
     public const uint MOD_ALT      = 0x0001;
     public const uint MOD_CONTROL  = 0x0002;

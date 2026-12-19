@@ -18,6 +18,12 @@ public partial class App : Application
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
+        var command = SaverCommand.Parse(e.Args);
+        if (command.Mode != "tray")
+        {
+            RunSaver(command);
+            return;
+        }
 
         _singleInstance = new SingleInstanceService("Cyph3rfall-7F2A9D4E-6B31-4C88-9E12-3F5A8D0C1B76");
         if (!_singleInstance.TryAcquire())
@@ -74,7 +80,7 @@ public partial class App : Application
 
         if (accepted != true || window.Result is not { } newSettings) return;
 
-        _settingsService.Save(newSettings);
+
         if (_rainSession.IsActive)
             _rainSession.UpdateSettings(newSettings);
 

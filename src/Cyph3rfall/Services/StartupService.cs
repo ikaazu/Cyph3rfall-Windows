@@ -27,7 +27,7 @@ public sealed class StartupService
         {
             string? exePath = Environment.ProcessPath;
             if (string.IsNullOrEmpty(exePath)) return;
-            key.SetValue(ValueName, $"\"{exePath}\"");
+            key.SetValue(ValueName, $"\"{exePath}\" /tray");
         }
         else
         {

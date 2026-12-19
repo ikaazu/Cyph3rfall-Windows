@@ -50,6 +50,8 @@ public static class MatrixGlyphPool
 /// </summary>
 public sealed class GlyphColumn
 {
+    public ColorPreset Tint { get; private set; } = (ColorPreset)System.Random.Shared.Next(9);
+    internal void PopulateSettingsPreview() => HeadY = System.Random.Shared.NextDouble() * (_viewHeight + _cellSize * TrailLength);
     public int ColumnIndex { get; }
     public double X { get; }
 
@@ -79,11 +81,12 @@ public sealed class GlyphColumn
     // Throttle glyph mutation to every 2 physics ticks.
     private int _mutationCounter;
 
+    private const double MinSpeed = 60, MaxSpeed = 220;
     private readonly double _cellSize;
     private readonly double _viewHeight;
 
     public GlyphColumn(int columnIndex, double x, double viewHeight, double cellSize,
-        Cyph3rfallSettings settings)
+        Cyph3rfallSettings settings, int glowPadding = 0)
     {
         ColumnIndex = columnIndex;
         X = x;
@@ -98,14 +101,62 @@ public sealed class GlyphColumn
         Glyphs = NewGlyphArray(tl);
         BrightnessJitter = NewJitterArray(tl);
         TrailOpacities = new byte[tl];
-        Speed = Lerp(60, 220, rnd.NextDouble()) * settings.SpeedMultiplier;
-        HeadY = -rnd.NextDouble() * (viewHeight + cellSize * tl);
+        Speed = Lerp(MinSpeed, MaxSpeed, rnd.NextDouble()) * settings.SpeedMultiplier;
+        // Keep the entire glyph, subpixel row and halo above the top edge.
+        HeadY = -Math.Ceiling(cellSize) - glowPadding - 1;
         RecalculateTrailOpacities(tl);
     }
 
-    public void Update(double dt)
+    // Start as if each stream was already cycling, but render only its next
+    // pass. The wait until that pass is independent of its new falling speed.
+    internal static void ScheduleEntries(IReadOnlyList<GlyphColumn> columns,
+        double height, double cell, Cyph3rfallSettings settings, Random random)
+    {
+        if (columns.Count == 0) return;
+        // A pass ends when the last trail glyph clears the bottom. Average
+        // over the same length variation and reset gap used by Reset().
+        double meanTrail = 0;
+        for (int delta = -6; delta <= 10; delta++)
+            meanTrail += Math.Max(4, settings.TrailLength + delta) / 17d;
+        double distance = height + (meanTrail - 1 + 3.5) * cell;
+        double unit = distance / settings.SpeedMultiplier;
+
+        // At a random instant, longer passes are more likely to be in flight.
+        // For uniform speeds v, the fraction due by time t is the integral of
+        // min(t, unit/v) divided by the integral of unit/v. Invert it once
+        // per stream, spreading entries evenly without a left-to-right sweep.
+        double total = unit * Math.Log(MaxSpeed / MinSpeed);
+        int[] order = Enumerable.Range(0, columns.Count).ToArray();
+        random.Shuffle(order);
+        for (int i = 1; i < order.Length; i++)
+        {
+            double target = total * (i + random.NextDouble()) / order.Length;
+            double low = 0, high = unit / MinSpeed;
+            for (int step = 0; step < 20; step++)
+            {
+                double t = (low + high) / 2;
+                double split = Math.Clamp(unit / t, MinSpeed, MaxSpeed);
+                double due = t * (split - MinSpeed) + unit * Math.Log(MaxSpeed / split);
+                if (due < target) low = t;
+                else high = t;
+            }
+            var column = columns[order[i]];
+            column.HeadY -= column.Speed * high;
+        }
+    }
+
+    internal void ScaleSpeed(double ratio) => Speed *= ratio;
+
+    public void Update(double dt) => Update(dt, 1);
+
+    internal void Update(double dt, int effectSteps)
     {
         HeadY += Speed * dt;
+        for (int i = 0; i < effectSteps; i++) UpdateEffects();
+    }
+
+    private void UpdateEffects()
+    {
 
         var rnd = System.Random.Shared;
         _mutationCounter++;
@@ -136,7 +187,8 @@ public sealed class GlyphColumn
     {
         var rnd = System.Random.Shared;
         int newLength = Math.Max(4, settings.TrailLength + rnd.Next(-6, 11));
-        Speed = Lerp(60, 220, rnd.NextDouble()) * settings.SpeedMultiplier;
+        Speed = Lerp(MinSpeed, MaxSpeed, rnd.NextDouble()) * settings.SpeedMultiplier;
+        Tint = (ColorPreset)rnd.Next(9);
         HeadY = -_cellSize * Lerp(1, 6, rnd.NextDouble());
         FlashTimer = 0;
         _mutationCounter = 0;

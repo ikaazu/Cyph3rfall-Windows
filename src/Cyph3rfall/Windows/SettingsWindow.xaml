@@ -1,117 +1,222 @@
 <Window x:Class="Cyph3rfall.Windows.SettingsWindow"
-        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Cyph3rfall Settings"
-        Width="420" SizeToContent="Height"
-        ResizeMode="NoResize"
-        WindowStartupLocation="CenterScreen"
-        Background="#111111">
-  <Grid Margin="20">
-    <Grid.RowDefinitions>
-      <RowDefinition Height="Auto"/> <!-- Color -->
-      <RowDefinition Height="Auto"/> <!-- Speed -->
-      <RowDefinition Height="Auto"/> <!-- Density -->
-      <RowDefinition Height="Auto"/> <!-- Glyph size -->
-      <RowDefinition Height="Auto"/> <!-- Trail length -->
-      <RowDefinition Height="Auto"/> <!-- Column spacing -->
-      <RowDefinition Height="Auto"/> <!-- Glow -->
-      <RowDefinition Height="Auto"/> <!-- Dense mode -->
-      <RowDefinition Height="Auto"/> <!-- Displays -->
-      <RowDefinition Height="Auto"/> <!-- Hotkey -->
-      <RowDefinition Height="20"/>
-      <RowDefinition Height="Auto"/> <!-- Buttons -->
-    </Grid.RowDefinitions>
-
-    <Grid.Resources>
-      <Style TargetType="TextBlock">
-        <Setter Property="Foreground" Value="#C8C8C8"/>
-        <Setter Property="VerticalAlignment" Value="Center"/>
-        <Setter Property="Margin" Value="0,0,0,4"/>
-      </Style>
-      <Style TargetType="RadioButton">
-        <Setter Property="Foreground" Value="#C8C8C8"/>
-        <Setter Property="Margin" Value="0,0,16,0"/>
-      </Style>
-      <Style TargetType="CheckBox">
-        <Setter Property="Foreground" Value="#C8C8C8"/>
-      </Style>
-    </Grid.Resources>
-
-    <StackPanel Grid.Row="0" Margin="0,0,0,14">
-      <TextBlock Text="Color"/>
-      <ComboBox x:Name="ColorCombo" Width="160" HorizontalAlignment="Left"/>
-    </StackPanel>
-
-    <StackPanel Grid.Row="1" Margin="0,0,0,14">
-      <TextBlock Text="Speed"/>
-      <StackPanel Orientation="Horizontal">
-        <RadioButton x:Name="SpeedSlow"   GroupName="Speed" Content="Slow"/>
-        <RadioButton x:Name="SpeedNormal" GroupName="Speed" Content="Normal"/>
-        <RadioButton x:Name="SpeedFast"   GroupName="Speed" Content="Fast"/>
-      </StackPanel>
-    </StackPanel>
-
-    <StackPanel Grid.Row="2" Margin="0,0,0,14">
-      <TextBlock Text="Density"/>
-      <DockPanel>
-        <TextBlock x:Name="DensityLabel" DockPanel.Dock="Right" Width="50"
-                   TextAlignment="Right" Text="150%"/>
-        <Slider x:Name="DensitySlider" Minimum="0.1" Maximum="5.0"
-                TickFrequency="0.1" ValueChanged="DensitySlider_ValueChanged"/>
+  xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+  xmlns:r="clr-namespace:Cyph3rfall.Rendering"
+  Title="Cyph3rfall  •  Screen Saver Settings" Width="910" Height="620" MinWidth="680" MinHeight="420"
+  WindowStartupLocation="Manual" ThemeMode="System" Icon="Cyph3rfall.png" FontFamily="Segoe UI" FontSize="14"
+  PreviewKeyDown="SettingsWindow_PreviewKeyDown">
+  <Window.Resources>
+    <Style TargetType="DockPanel">
+      <Setter Property="Margin" Value="0,3"/>
+    </Style>
+  </Window.Resources>
+  <Grid Background="{DynamicResource SolidBackgroundFillColorBaseBrush}" TextElement.Foreground="{DynamicResource TextFillColorPrimaryBrush}">
+    <Grid.ColumnDefinitions>
+      <ColumnDefinition Width="42*"/>
+      <ColumnDefinition Width="58*" MinWidth="424"/>
+    </Grid.ColumnDefinitions>
+    <Border Background="#171717" Padding="20">
+      <Grid>
+        <Grid.RowDefinitions>
+          <RowDefinition Height="Auto"/>
+          <RowDefinition Height="*"/>
+          <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <StackPanel>
+          <TextBlock x:Name="Brand" FontSize="25" FontWeight="SemiBold" Text="CYPH&#926;RFALL"
+                     Foreground="{Binding SelectedItem.Swatch, ElementName=Preset}"/>
+          <TextBlock Foreground="#CBCBCB" x:Name="SidebarVersion" Margin="0,3,0,0" TextWrapping="Wrap"/>
+        </StackPanel>
+        <Grid Grid.Row="1" VerticalAlignment="Center" Margin="0,10">
+          <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+          </Grid.RowDefinitions>
+          <StackPanel Orientation="Horizontal" Margin="0,0,0,9">
+            <Ellipse Width="7" Height="7" Fill="{Binding Foreground, ElementName=Brand}" Margin="0,0,8,0"/>
+            <TextBlock Foreground="#E2E2E2" Text="LIVE PREVIEW" FontSize="12" FontWeight="SemiBold"/>
+          </StackPanel>
+          <Viewbox Grid.Row="1" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center">
+            <Grid Width="640" Height="480" Background="Black" ClipToBounds="True">
+              <r:RainCanvas x:Name="Rain" QuickPreview="True"/>
+              <Border BorderBrush="#444444" BorderThickness="2" IsHitTestVisible="False"/>
+            </Grid>
+          </Viewbox>
+        </Grid>
+        <TextBlock Grid.Row="2" TextWrapping="Wrap" Foreground="#CBCBCB"
+                   Text="Use Screen Saver Settings in Windows to set the wait time and require sign-in on resume."/>
+      </Grid>
+    </Border>
+    <DockPanel Grid.Column="1" Margin="16">
+      <DockPanel DockPanel.Dock="Bottom" LastChildFill="False">
+        <Button Margin="4" Content="Reset visuals" Click="Reset"/>
+        <Button Margin="4" Content="Cancel" IsCancel="True" DockPanel.Dock="Right"/>
+        <Button Margin="4" Content="OK" Click="Save" IsDefault="True" DockPanel.Dock="Right" MinWidth="80"/>
       </DockPanel>
-    </StackPanel>
-
-    <StackPanel Grid.Row="3" Margin="0,0,0,14">
-      <TextBlock Text="Glyph Size"/>
-      <StackPanel Orientation="Horizontal">
-        <RadioButton x:Name="SizeSmall"  GroupName="Size" Content="Small"/>
-        <RadioButton x:Name="SizeNormal" GroupName="Size" Content="Normal"/>
-        <RadioButton x:Name="SizeLarge"  GroupName="Size" Content="Large"/>
-      </StackPanel>
-    </StackPanel>
-
-    <StackPanel Grid.Row="4" Margin="0,0,0,14">
-      <TextBlock Text="Trail Length"/>
-      <StackPanel Orientation="Horizontal">
-        <RadioButton x:Name="TrailShort"  GroupName="Trail" Content="Short"/>
-        <RadioButton x:Name="TrailNormal" GroupName="Trail" Content="Normal"/>
-        <RadioButton x:Name="TrailLong"   GroupName="Trail" Content="Long"/>
-      </StackPanel>
-    </StackPanel>
-
-    <StackPanel Grid.Row="5" Margin="0,0,0,14">
-      <TextBlock Text="Columns"/>
-      <StackPanel Orientation="Horizontal">
-        <RadioButton x:Name="ColumnsWide"   GroupName="Columns" Content="Wide"/>
-        <RadioButton x:Name="ColumnsNarrow" GroupName="Columns" Content="Narrow"/>
-      </StackPanel>
-    </StackPanel>
-
-    <CheckBox x:Name="GlowCheckbox" Grid.Row="6" Margin="0,0,0,10"
-              Content="Enable glow on the leading glyph"/>
-
-    <CheckBox x:Name="DenseModeCheckbox" Grid.Row="7" Margin="0,0,0,14"
-              Content="Classic dense mode"/>
-
-    <CheckBox x:Name="PrimaryDisplayCheckbox" Grid.Row="8" Margin="0,0,0,14"
-              Content="Show only on the primary display"/>
-
-    <StackPanel Grid.Row="9" Margin="0,0,0,4">
-      <TextBlock Text="Shortcut"/>
-      <DockPanel>
-        <Button x:Name="RecordHotkeyButton" DockPanel.Dock="Right" Width="80"
-                Content="Record…" Click="RecordHotkeyButton_Click" Margin="8,0,0,0"/>
-        <Button x:Name="ClearHotkeyButton" DockPanel.Dock="Right" Width="60"
-                Content="Clear" Click="ClearHotkeyButton_Click" Margin="8,0,0,0"/>
-        <TextBox x:Name="HotkeyDisplay" IsReadOnly="True" Text="Not set"/>
-      </DockPanel>
-    </StackPanel>
-
-    <StackPanel Grid.Row="11" Orientation="Horizontal" HorizontalAlignment="Right">
-      <Button x:Name="CancelButton" Content="Cancel" Width="80" Margin="0,0,8,0"
-              Click="CancelButton_Click"/>
-      <Button x:Name="OkButton" Content="OK" Width="80" IsDefault="True"
-              Click="OkButton_Click"/>
-    </StackPanel>
+      <TabControl x:Name="Tabs">
+        <TabItem Padding="9,7" Header="Rain">
+          <ScrollViewer VerticalScrollBarVisibility="Auto">
+            <StackPanel Margin="16,12">
+              <DockPanel>
+                <TextBlock VerticalAlignment="Center" TextWrapping="Wrap" Width="125" Text="Color mode"/>
+                <ComboBox x:Name="Mode" >
+                  <ComboBoxItem Content="Single color"/>
+                  <ComboBoxItem Content="Chromafall  •  Random streams"/>
+                  <ComboBoxItem Content="Spectrafall  •  Color cycle"/>
+                </ComboBox>
+              </DockPanel>
+              <DockPanel>
+                <TextBlock VerticalAlignment="Center" TextWrapping="Wrap" Width="125" Text="Color"/>
+                <ComboBox x:Name="Preset" TextSearch.TextPath="Name" AutomationProperties.Name="Color">
+                  <ComboBox.ItemTemplate>
+                    <DataTemplate>
+                      <StackPanel Orientation="Horizontal">
+                        <Border Width="18" Height="14" CornerRadius="3" Margin="0,0,9,0"
+                                Background="{Binding Swatch}" BorderBrush="#44000000" BorderThickness="1"/>
+                        <TextBlock Text="{Binding Name}" VerticalAlignment="Center"/>
+                      </StackPanel>
+                    </DataTemplate>
+                  </ComboBox.ItemTemplate>
+                </ComboBox>
+              </DockPanel>
+              <DockPanel x:Name="CycleRow" Visibility="Collapsed">
+                <TextBlock VerticalAlignment="Center" TextWrapping="Wrap" Width="125" Text="Color cycle speed"/>
+                <ComboBox x:Name="Cycle" AutomationProperties.Name="Color cycle speed">
+                  <ComboBoxItem Content="Slow  &#8226;  90 seconds"/>
+                  <ComboBoxItem Content="Normal  &#8226;  45 seconds"/>
+                  <ComboBoxItem Content="Fast  &#8226;  20 seconds"/>
+                </ComboBox>
+              </DockPanel>
+              <DockPanel>
+                <TextBlock VerticalAlignment="Center" Width="125" Text="Rain speed"/>
+                <ComboBox x:Name="Speed" AutomationProperties.Name="Rain speed"
+                          DisplayMemberPath="Name" SelectedValuePath="Multiplier"/>
+              </DockPanel>
+              <DockPanel>
+                <TextBlock VerticalAlignment="Center" TextWrapping="Wrap" Width="125" Text="Density"/>
+                <TextBlock VerticalAlignment="Center" TextWrapping="Wrap" DockPanel.Dock="Right" Width="50" TextAlignment="Right" Text="{Binding ElementName=Density, Path=Value, StringFormat={}{0:0.#}}"/>
+                <Slider x:Name="Density" Minimum="0.1" Maximum="5" TickFrequency="0.1" IsSnapToTickEnabled="True"/>
+              </DockPanel>
+              <DockPanel>
+                <TextBlock VerticalAlignment="Center" TextWrapping="Wrap" Width="125" Text="Glyph size"/>
+                <TextBlock VerticalAlignment="Center" TextWrapping="Wrap" DockPanel.Dock="Right" Width="50" TextAlignment="Right" Text="{Binding ElementName=Glyph, Path=Value, StringFormat={}{0:0.#}}"/>
+                <Slider x:Name="Glyph" Minimum="8" Maximum="32" TickFrequency="1" IsSnapToTickEnabled="True"/>
+              </DockPanel>
+              <DockPanel>
+                <TextBlock VerticalAlignment="Center" TextWrapping="Wrap" Width="125" Text="Trail length"/>
+                <TextBlock VerticalAlignment="Center" TextWrapping="Wrap" DockPanel.Dock="Right" Width="50" TextAlignment="Right" Text="{Binding ElementName=Trail, Path=Value, StringFormat={}{0:0.#}}"/>
+                <Slider x:Name="Trail" Minimum="4" Maximum="60" TickFrequency="1" IsSnapToTickEnabled="True"/>
+              </DockPanel>
+              <DockPanel>
+                <TextBlock VerticalAlignment="Center" TextWrapping="Wrap" Width="125" Text="Spacing"/>
+                <ComboBox x:Name="Spacing" >
+                  <ComboBoxItem Content="Wide"/>
+                  <ComboBoxItem Content="Narrow"/>
+                </ComboBox>
+              </DockPanel>
+              <CheckBox Margin="0,2" x:Name="Glow" Content="Glow around stream heads and message letters"/>
+              <CheckBox Margin="0,2" x:Name="Classic" Content="Classic dense mode"/>
+              <TextBlock VerticalAlignment="Center" TextWrapping="Wrap" Opacity=".82" Text="Classic uses one stream per column and shorter trails. Adjust Density to turn off Classic."/>
+            </StackPanel>
+          </ScrollViewer>
+        </TabItem>
+        <TabItem Padding="9,7" Header="Message">
+          <ScrollViewer VerticalScrollBarVisibility="Auto">
+            <StackPanel Margin="16,12">
+              <CheckBox Margin="0,2" x:Name="MessageOn" Content="Reveal a message in the rain"/>
+              <DockPanel Margin="0,14,0,6">
+                <TextBlock VerticalAlignment="Center" TextWrapping="Wrap" DockPanel.Dock="Right" x:Name="MessageCount"/>
+                <TextBlock VerticalAlignment="Center" TextWrapping="Wrap" Text="Choose a phrase or type up to 30 characters."/>
+              </DockPanel>
+              <ComboBox IsEditable="True" x:Name="Phrase" IsTextSearchEnabled="False"/>
+              <TextBlock VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,16" Text="Each letter lights up as rain passes through its spot two-thirds down the screen. The completed message fades out, then starts again after eight seconds."/>
+              <CheckBox Margin="0,2" x:Name="Primary" Content="Show messages and clock only on the main display"/>
+            </StackPanel>
+          </ScrollViewer>
+        </TabItem>
+        <TabItem Padding="9,7" Header="Clock">
+          <ScrollViewer VerticalScrollBarVisibility="Auto">
+            <StackPanel Margin="16,12">
+              <CheckBox Margin="0,2" x:Name="Clock" Content="Show local time"/>
+              <CheckBox Margin="0,2" x:Name="DateOn" Content="Show date"/>
+              <CheckBox Margin="0,2" x:Name="Translucent" Content="Let rain show through the time and date"/>
+              <CheckBox Margin="0,2" x:Name="Tint">
+                <TextBlock VerticalAlignment="Center" TextWrapping="Wrap" Text="Match the rain color preset or Spectrafall cycle color"/>
+              </CheckBox>
+              <DockPanel>
+                <TextBlock VerticalAlignment="Center" TextWrapping="Wrap" Width="125" Text="Typeface"/>
+                <ComboBox x:Name="Face" >
+                </ComboBox>
+              </DockPanel>
+              <DockPanel>
+                <TextBlock VerticalAlignment="Center" TextWrapping="Wrap" Width="125" Text="Size"/>
+                <TextBlock VerticalAlignment="Center" TextWrapping="Wrap" DockPanel.Dock="Right" Width="50" TextAlignment="Right" Text="{Binding ElementName=ClockSize, Path=Value, StringFormat={}{0:0.#}}"/>
+                <Slider x:Name="ClockSize" Minimum="36" Maximum="144" TickFrequency="1" IsSnapToTickEnabled="True"/>
+              </DockPanel>
+              <TextBlock VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,16" Text="The clock shifts slightly within the top third to reduce static pixels. Use the Message tab to limit overlays to your main display."/>
+            </StackPanel>
+          </ScrollViewer>
+        </TabItem>
+        <TabItem Padding="9,7" Header="Profiles">
+          <ScrollViewer VerticalScrollBarVisibility="Auto">
+            <StackPanel Margin="16,12">
+              <TextBlock VerticalAlignment="Center" TextWrapping="Wrap" FontWeight="SemiBold" Text="Visual settings"/>
+              <TextBlock VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,10" Text="Exchange JSON profiles with Cyph3rfall on Windows or Mac. Import previews your changes. Click OK to keep them."/>
+              <WrapPanel>
+                <Button Margin="4" Content="Import JSON…" Click="Import"/>
+                <Button Margin="4" Content="Export JSON…" Click="Export"/>
+              </WrapPanel>
+            </StackPanel>
+          </ScrollViewer>
+        </TabItem>
+        <TabItem Padding="9,7" Header="About">
+          <ScrollViewer VerticalScrollBarVisibility="Auto">
+            <StackPanel Margin="16,12" MaxWidth="404" TextBlock.TextAlignment="Center">
+              <Image Source="Cyph3rfall.png" Width="68" Height="68" RenderOptions.BitmapScalingMode="HighQuality"/>
+              <TextBlock VerticalAlignment="Center" TextWrapping="Wrap" FontSize="23" FontWeight="SemiBold" Text="Cyph3rfall"/>
+              <TextBlock VerticalAlignment="Center" TextWrapping="Wrap" x:Name="AboutVersion" FontSize="13" Opacity=".8"/>
+              <Button x:Name="CheckButton" HorizontalAlignment="Center" Content="Check for updates" Click="CheckUpdates" Margin="0,10,0,6"/>
+              <TextBlock VerticalAlignment="Center" TextWrapping="Wrap" x:Name="UpdateStatus" Visibility="Collapsed" FontSize="13" Margin="0,0,0,6" AutomationProperties.LiveSetting="Polite"/>
+              <TextBlock VerticalAlignment="Center" TextWrapping="Wrap" Text="Ambient digital rain for Windows" Margin="0,0,0,6"/>
+              <TextBlock VerticalAlignment="Center" TextWrapping="Wrap" FontSize="13">
+                <Hyperlink NavigateUri="https://cyph3rfall.app" RequestNavigate="OpenLink">cyph3rfall.app</Hyperlink>
+                <Run Text="  &#183;  "/>
+                <Hyperlink NavigateUri="mailto:dev@cyph3rfall.app" RequestNavigate="OpenLink">dev@cyph3rfall.app</Hyperlink>
+              </TextBlock>
+              <TextBlock VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,6,0,12" FontSize="13">
+                <Hyperlink NavigateUri="https://github.com/ikaazu/Cyph3rfall-Windows/releases" RequestNavigate="OpenLink">Windows releases on GitHub</Hyperlink>
+              </TextBlock>
+              <StackPanel TextBlock.FontSize="13">
+                <TextBlock VerticalAlignment="Center" TextWrapping="Wrap" Text="Built with C# &amp; WPF" FontWeight="SemiBold"/>
+                <TextBlock VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,6" Text="Inspired by The Matrix (1999) and MatrixMania for Windows by StrongGames."/>
+                <TextBlock VerticalAlignment="Center" TextWrapping="Wrap" Text="I used MatrixMania for decades, once gave feedback that improved it, missed that feeling on modern macOS, and built my own spiritual successor."/>
+                <TextBlock VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,6" Text="No screensaver frameworks were harmed." FontStyle="Italic"/>
+                <TextBlock VerticalAlignment="Center" TextWrapping="Wrap" Text="&#169; 2026 Greg Stock" Opacity=".8"/>
+              </StackPanel>
+            </StackPanel>
+          </ScrollViewer>
+        </TabItem>
+        <TabItem Padding="9,7" Header="Tray" Visibility="Collapsed">
+          <ScrollViewer VerticalScrollBarVisibility="Auto">
+            <StackPanel Margin="16,12">
+              <TextBlock VerticalAlignment="Center" TextWrapping="Wrap" Text="Optional tray companion" FontWeight="SemiBold"/>
+              <TextBlock VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,12" Text="These settings apply only when you start Cyph3rfall with /tray. Leave its timer at zero when using the Windows screen saver."/>
+              <DockPanel>
+                <TextBlock VerticalAlignment="Center" TextWrapping="Wrap" Width="125" Text="Idle minutes"/>
+                <TextBlock VerticalAlignment="Center" TextWrapping="Wrap" DockPanel.Dock="Right" Width="50" TextAlignment="Right" Text="{Binding ElementName=Idle, Path=Value, StringFormat={}{0:0.#}}"/>
+                <Slider x:Name="Idle" Minimum="0" Maximum="30" TickFrequency="1" IsSnapToTickEnabled="True"/>
+              </DockPanel>
+              <TextBlock VerticalAlignment="Center" TextWrapping="Wrap" Text="Start Now shortcut" Margin="0,14,0,4"/>
+              <TextBlock VerticalAlignment="Center" TextWrapping="Wrap" x:Name="HotkeyDisplay" FontWeight="SemiBold"/>
+              <WrapPanel>
+                <Button Margin="4" Content="Record" Click="RecordHotkeyButton_Click"/>
+                <Button Margin="4" Content="Clear" Click="ClearHotkeyButton_Click"/>
+              </WrapPanel>
+              <TextBlock VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,12" Text="Restart the companion after editing here. Tray activation does not lock Windows."/>
+            </StackPanel>
+          </ScrollViewer>
+        </TabItem>
+      </TabControl>
+    </DockPanel>
   </Grid>
 </Window>

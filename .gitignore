@@ -45,3 +45,14 @@ Desktop.ini
 ## VS Code
 .vscode/
 !.vscode/extensions.json
+
+# Local release staging and private signing tools
+/work/
+/outputs/
+/Cyph3rfall-*/
+/Sign-*.cmd
+/Sign-*.ps1
+/Run-Cyph3rfall-*.cmd
+*.pfx
+*.p12
+*.scr

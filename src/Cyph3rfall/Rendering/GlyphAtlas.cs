@@ -35,6 +35,98 @@ namespace Cyph3rfall.Rendering;
 public sealed class GlyphAtlas
 {
     public const int WhiteId = 18;
+    internal const int Phases = 8;
+    private readonly Dictionary<char,GlyphRaster[]> _masks = new();
+
+    private readonly Dictionary<char,GlyphRaster[]> _halos = new();
+    internal int GlowRadius { get; private set; }
+
+    internal void ConfigureGlow(int radius)
+    {
+        if (GlowRadius == radius) return;
+        _halos.Clear();
+        GlowRadius = radius;
+    }
+
+    internal GlyphRaster Halo(char glyph, int phase)
+    {
+        if (!_halos.TryGetValue(glyph, out var phases))
+        {
+            var blur = Blur(Mask(glyph, 0), CellPixelSize, GlowRadius);
+            _halos[glyph] = phases = BuildPhases(blur, CellPixelSize + 2 * GlowRadius);
+        }
+        return phases[phase];
+    }
+
+    // Blur only the coverage, once per distinct glyph. A separable Gaussian
+    // keeps the halo centered and lets every palette reuse the same mask.
+    internal static GlyphRaster Blur(GlyphRaster glyph, int size, int radius)
+    {
+        int width = size + 2 * radius;
+        var kernel = new double[2 * radius + 1];
+        double sigma = radius / 2.5;
+        for (int i = -radius; i <= radius; i++)
+            kernel[i + radius] = Math.Exp(-.5 * i * i / (sigma * sigma));
+        double total = kernel.Sum();
+        for (int i = 0; i < kernel.Length; i++) kernel[i] /= total;
+
+        var horizontal = new double[width * size];
+        foreach (var run in glyph.Runs)
+            for (int x = 0; x < run.Length; x++)
+            {
+                byte alpha = glyph.Pixels[run.PixelOffset + 4 * x + 3];
+                int start = run.Y * width + run.X + x;
+                for (int k = 0; k < kernel.Length; k++)
+                    horizontal[start + k] += alpha * kernel[k];
+            }
+
+        var vertical = new double[width * width];
+        for (int i = 0; i < horizontal.Length; i++)
+        {
+            if (horizontal[i] == 0) continue;
+            for (int k = 0; k < kernel.Length; k++)
+                vertical[i + k * width] += horizontal[i] * kernel[k];
+        }
+        var pixels = new byte[vertical.Length * 4];
+        for (int i = 0; i < vertical.Length; i++)
+            pixels.AsSpan(i * 4, 4).Fill((byte)Math.Round(vertical[i]));
+        return GlyphRaster.FromPbgra32(pixels, width);
+    }
+
+    internal GlyphRaster Mask(char c, int phase)
+    {
+        if (!_masks.TryGetValue(c, out var masks))
+        {
+            var original = RasterFor(c, WhiteId, Colors.White)!;
+            _masks[c] = masks = BuildPhases(original, CellPixelSize);
+        }
+        return masks[phase];
+    }
+
+    // Precompute area-weighted coverage once per character and size. The
+    // extra row keeps the bottom of a glyph intact while crossing a pixel.
+    internal static GlyphRaster[] BuildPhases(GlyphRaster original, int size)
+    {
+        var masks = new GlyphRaster[Phases];
+        masks[0] = original;
+        int stride = size + 1;
+        var coverage = new byte[stride * stride];
+        foreach (var run in original.Runs)
+            for (int x = 0; x < run.Length; x++)
+                coverage[run.Y * stride + run.X + x] = original.Pixels[run.PixelOffset + x*4 + 3];
+        var pixels = new byte[stride * stride * 4];
+        for (int phase = 1; phase < Phases; phase++)
+        {
+            for (int i = 0; i < coverage.Length; i++)
+            {
+                int previous = i < stride ? 0 : coverage[i - stride];
+                byte a = (byte)((coverage[i] * (Phases-phase) + previous * phase + Phases/2) / Phases);
+                pixels.AsSpan(i*4,4).Fill(a);
+            }
+            masks[phase] = GlyphRaster.FromPbgra32(pixels,stride);
+        }
+        return masks;
+    }
 
     private readonly record struct Key(char Char, int ColorId);
 
@@ -56,11 +148,11 @@ public sealed class GlyphAtlas
         CellPixelSize = (int)Math.Ceiling(cellSize);
         _typeface = typeface;
         _fontSize = fontSize;
-        _cache.Clear();
+        Invalidate();
     }
 
     /// <summary>Discards all cached glyphs. Call when color settings change.</summary>
-    public void Invalidate() => _cache.Clear();
+    public void Invalidate() { _cache.Clear(); _masks.Clear(); _halos.Clear(); }
 
     /// <summary>
     /// Pre-renders all (char, colorID) pairs for the white flash slot and the

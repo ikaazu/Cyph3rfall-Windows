@@ -3,7 +3,7 @@ namespace Cyph3rfall.Rendering;
 /// <summary>
 /// Converts the compositor's variable-rate callbacks into fixed-rate simulation
 /// steps. This keeps animation behavior independent of a monitor's refresh rate
-/// and avoids updating the scene for callbacks that will not produce a frame.
+/// while ElapsedSeconds drives continuous motion on every display callback.
 /// </summary>
 public sealed class FixedStepFrameScheduler
 {
@@ -28,10 +28,12 @@ public sealed class FixedStepFrameScheduler
         _maximumCatchUpSteps = maximumCatchUpSteps;
     }
 
+    public double ElapsedSeconds { get; private set; }
     public double StepSeconds => _stepInterval.TotalSeconds;
 
     public void Reset()
     {
+        ElapsedSeconds = 0;
         _lastTime = null;
         _accumulatedSeconds = 0;
     }
@@ -43,6 +45,7 @@ public sealed class FixedStepFrameScheduler
     /// </summary>
     public int Advance(TimeSpan currentTime)
     {
+        ElapsedSeconds = 0;
         if (_lastTime is null)
         {
             _lastTime = currentTime;
@@ -50,12 +53,12 @@ public sealed class FixedStepFrameScheduler
         }
 
         double elapsed = (currentTime - _lastTime.Value).TotalSeconds;
-        _lastTime = currentTime;
-
         if (!double.IsFinite(elapsed) || elapsed <= 0)
             return 0;
 
         double maximumAccumulation = StepSeconds * _maximumCatchUpSteps;
+        _lastTime = currentTime;
+        ElapsedSeconds = Math.Min(elapsed, maximumAccumulation);
         _accumulatedSeconds = Math.Min(_accumulatedSeconds + elapsed, maximumAccumulation);
 
         int steps = Math.Min(

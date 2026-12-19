@@ -31,15 +31,11 @@ public sealed class RainSessionService
         _stopping = false;
         _frameScheduler.Reset();
 
-        IEnumerable<System.Windows.Forms.Screen> screens = settings.PrimaryDisplayOnly
-            ? System.Windows.Forms.Screen.PrimaryScreen is { } primary
-                ? [primary]
-                : []
-            : System.Windows.Forms.Screen.AllScreens;
-
+        var screens = System.Windows.Forms.Screen.AllScreens;
         foreach (var screen in screens)
         {
             var window = new RainWindow(screen.Bounds, settings);
+            window.Canvas.IsPrimary = screen.Primary;
             window.DismissRequested += OnAnyWindowDismissRequested;
             _windows.Add(window);
             window.ShowAndFadeIn();
@@ -65,16 +61,13 @@ public sealed class RainSessionService
     {
         var args = (RenderingEventArgs)e;
         int steps = _frameScheduler.Advance(args.RenderingTime);
-        if (steps == 0) return;
-
-        for (int step = 0; step < steps; step++)
-        {
-            foreach (var w in _windows)
-                w.Canvas.Tick(_frameScheduler.StepSeconds);
-        }
-
+        double elapsed = _frameScheduler.ElapsedSeconds;
+        if (elapsed <= 0) return;
         foreach (var w in _windows)
+        {
+            w.Canvas.Tick(elapsed, steps);
             w.Canvas.InvalidateVisual();
+        }
     }
 
     public void Stop()

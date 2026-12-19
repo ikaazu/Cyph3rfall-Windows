@@ -1,89 +1,214 @@
+using System.IO;
 using System.Windows;
 using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Threading;
 using Cyph3rfall.Models;
 using Cyph3rfall.Rendering;
-using Cyph3rfall;
-// UseWPF + UseWindowsForms together pull in System.Windows.Forms's implicit
-// global usings alongside WPF's, making KeyEventArgs ambiguous — alias it.
-using KeyEventArgs = System.Windows.Input.KeyEventArgs;
+using Cyph3rfall.Services;
+using Microsoft.Win32;
 
 namespace Cyph3rfall.Windows;
 
-/// <summary>
-/// Basic settings window — plain code-behind, apply-on-OK. No live preview
-/// in v1. Ported in spirit from PreferencesWindowController.swift, scoped
-/// down to the fields relevant for the Windows v1 feature set.
-/// </summary>
 public partial class SettingsWindow : Window
 {
-    /// <summary>Populated when the user clicks OK; null otherwise.</summary>
     public Cyph3rfallSettings? Result { get; private set; }
-
-    // Fields not editable in this window (IdleTimeoutSeconds and LaunchAtLogin)
-    // must be preserved from the original, not reset to defaults —
-    // OkButton_Click applies its edits on top of this rather than Default.
-    private readonly Cyph3rfallSettings _originalSettings;
-
     private int _hotkeyVirtualKey;
     private uint _hotkeyModifiers;
     private bool _isCapturingHotkey;
+    private double _customDensity;
 
-    public SettingsWindow(Cyph3rfallSettings settings)
+    private sealed record RainSpeed(string Name, double Multiplier);
+    private static readonly RainSpeed[] Speeds = [new("Slow", .5), new("Normal", 1), new("Fast", 2)];
+
+    // Round away slider noise so 1.5000000000000002 ties at 1.5 and selects Normal.
+    internal static double NearestSpeed(double value) =>
+        Speeds.MinBy(speed => Math.Abs(speed.Multiplier - Math.Round(value, 10)))!.Multiplier;
+
+    public SettingsWindow(Cyph3rfallSettings settings) : this(settings, new SettingsPlacement()) { }
+
+    internal SettingsWindow(Cyph3rfallSettings settings, SettingsPlacement placement)
     {
         InitializeComponent();
-        _originalSettings = settings;
-        ApplyToUi(settings);
-
-        PreviewKeyDown += SettingsWindow_PreviewKeyDown;
+        SidebarVersion.Text = $"for Windows    /    Version: {ReleaseCheck.Current}";
+        AboutVersion.Text = $"Version {ReleaseCheck.Current} for Windows";
+        MaxHeight = SystemParameters.WorkArea.Height;
+        MaxWidth = SystemParameters.WorkArea.Width;
+        Preset.ItemsSource = Enum.GetValues<ColorPreset>().Select(color => new
+        {
+            Name = ColorPresetPalette.DisplayName(color),
+            Swatch = new SolidColorBrush(ColorPresetPalette.Foreground(color))
+        }).ToArray();
+        Phrase.ItemsSource = new[] { "CYPHΞRFALL", "WAKE UP NEO", "THE MATRIX HAS YOU",
+            "FOLLOW THE WHITE RABBIT", "THERE IS NO SPOON", "FREE YOUR MIND", "KNOCK KNOCK" };
+        Face.DisplayMemberPath = nameof(FontOption.Label);
+        Face.SelectedValuePath = nameof(FontOption.Preference);
+        Phrase.AddHandler(System.Windows.Controls.Primitives.TextBoxBase.TextChangedEvent,
+            new System.Windows.Controls.TextChangedEventHandler(PhraseChanged), true);
+        Speed.ItemsSource = Speeds;
+        Classic.Checked += (_, _) =>
+        {
+            _customDensity = Density.Value;
+            Density.Value = 1;
+        };
+        Classic.Unchecked += (_, _) => Density.Value = _customDensity;
+        Density.ValueChanged += (_, e) =>
+        {
+            if (Classic.IsChecked != true || e.NewValue == 1) return;
+            _customDensity = e.NewValue;
+            Classic.IsChecked = false;
+        };
+        Mode.SelectionChanged += (_, _) =>
+            CycleRow.Visibility = Mode.SelectedIndex == 2 ? Visibility.Visible : Visibility.Collapsed;
+        Apply(settings);
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(33) };
+        timer.Tick += (_, _) =>
+        {
+            var next = Read();
+            if (Rain.Settings != next) Rain.Settings = next;
+            Rain.Tick(1d/30);
+            Rain.InvalidateVisual();
+        };
+        SourceInitialized += (_, _) => placement.Restore(this);
+        Loaded += (_, _) =>
+        {
+            // The final size can change when moving to a screen with different DPI.
+            placement.Restore(this);
+            timer.Start();
+        };
+        Closing += (_, _) => placement.Remember(this);
+        Closed += (_, _) => timer.Stop();
     }
 
-    private void ApplyToUi(Cyph3rfallSettings s)
+    private void PhraseChanged(object sender, System.Windows.Controls.TextChangedEventArgs e)
     {
-        foreach (ColorPreset preset in Enum.GetValues<ColorPreset>())
-            ColorCombo.Items.Add(ColorPresetPalette.DisplayName(preset));
-        ColorCombo.SelectedIndex = (int)s.ColorPreset;
-
-        (s.SpeedMultiplier switch
+        if (e.OriginalSource is not System.Windows.Controls.TextBox box) return;
+        string text = RainMessage.Normalize(box.Text);
+        if (text != box.Text)
         {
-            <= 0.5 => SpeedSlow,
-            >= 2.0 => SpeedFast,
-            _ => SpeedNormal,
-        }).IsChecked = true;
+            int caret = box.CaretIndex;
+            box.Text = text;
+            box.CaretIndex = Math.Min(caret, text.Length);
+        }
+        UpdateCount(text);
+    }
 
-        DensitySlider.Value = s.Density;
-        UpdateDensityLabel(s.Density);
+    private void UpdateCount(string text) =>
+        MessageCount.Text = $"{new System.Globalization.StringInfo(text).LengthInTextElements} / {RainMessage.Limit}";
 
-        (s.GlyphSize switch
+    private sealed record FontOption(string Preference, string Label);
+
+    private void SelectClockFont(string preference)
+    {
+        var fonts = ClockFonts.Installed;
+        var options = fonts.Names.Select(name => new FontOption(name,name)).ToList();
+        var installed = fonts.Find(preference);
+        if (installed == null)
         {
-            <= 10 => SizeSmall,
-            >= 22 => SizeLarge,
-            _ => SizeNormal,
-        }).IsChecked = true;
+            // Keep the original name across saves and exports. Selecting a
+            // regular entry explicitly pins that font instead.
+            string fallback = fonts.Resolve(preference);
+            string label = preference == ClockFonts.Default
+                ? $"{fallback} (automatic)" : $"{fallback} ({preference} unavailable)";
+            options.Insert(0, new FontOption(preference,label));
+        }
+        Face.ItemsSource = options;
+        Face.SelectedValue = installed ?? preference;
+    }
 
-        (s.TrailLength switch
-        {
-            <= 12 => TrailShort,
-            >= 35 => TrailLong,
-            _ => TrailNormal,
-        }).IsChecked = true;
-
-        (s.ColumnSpacingIndex == 1 ? ColumnsNarrow : ColumnsWide).IsChecked = true;
-
-        GlowCheckbox.IsChecked = s.ShowGlow;
-        DenseModeCheckbox.IsChecked = s.ClassicDenseMode;
-        PrimaryDisplayCheckbox.IsChecked = s.PrimaryDisplayOnly;
-
+    private void Apply(Cyph3rfallSettings s)
+    {
+        Mode.SelectedIndex = s.Spectrafall ? 2 : s.Chromafall ? 1 : 0;
+        Preset.SelectedIndex = (int)s.ColorPreset;
+        Cycle.SelectedIndex = s.SpectrafallSpeed;
+        Speed.SelectedValue = NearestSpeed(s.SpeedMultiplier);
+        Classic.IsChecked = false;
+        Density.Value = s.Density;
+        Glyph.Value = s.GlyphSize;
+        Trail.Value = s.TrailLength;
+        Spacing.SelectedIndex = s.ColumnSpacingIndex;
+        Glow.IsChecked = s.ShowGlow;
+        Classic.IsChecked = s.ClassicDenseMode;
+        MessageOn.IsChecked = s.MessageEnabled;
+        Phrase.Text = RainMessage.Normalize(s.Message);
+        UpdateCount(Phrase.Text);
+        Primary.IsChecked = s.PrimaryDisplayOnly;
+        Clock.IsChecked = s.ShowClock;
+        DateOn.IsChecked = s.ShowDate;
+        Translucent.IsChecked = s.TranslucentClock;
+        Tint.IsChecked = s.ClockColorTiedToPreset;
+        SelectClockFont(s.ClockFont);
+        ClockSize.Value = s.ClockSize;
+        Idle.Value = s.IdleTimeoutSeconds / 60d;
         _hotkeyVirtualKey = s.HotkeyVirtualKey;
         _hotkeyModifiers = s.HotkeyModifiers;
         UpdateHotkeyDisplay();
+        Rain.Settings = Read();
     }
 
-    private void DensitySlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
-        => UpdateDensityLabel(e.NewValue);
+    private Cyph3rfallSettings Read() => new Cyph3rfallSettings
+    {
+        Spectrafall = Mode.SelectedIndex == 2, Chromafall = Mode.SelectedIndex == 1,
+        ColorPreset = (ColorPreset)Preset.SelectedIndex, SpectrafallSpeed = Cycle.SelectedIndex,
+        SpeedMultiplier = Speed.SelectedValue is double speed ? speed : 1,
+        Density = Classic.IsChecked == true ? _customDensity : Density.Value, GlyphSize = Glyph.Value,
+        TrailLength = (int)Trail.Value, ColumnSpacingIndex = Spacing.SelectedIndex,
+        ShowGlow = Glow.IsChecked == true, ClassicDenseMode = Classic.IsChecked == true,
+        MessageEnabled = MessageOn.IsChecked == true, Message = Phrase.Text,
+        PrimaryDisplayOnly = Primary.IsChecked == true, ShowClock = Clock.IsChecked == true,
+        TranslucentClock = Translucent.IsChecked == true,
+        ShowDate = DateOn.IsChecked == true, ClockColorTiedToPreset = Tint.IsChecked == true,
+        ClockFont = Face.SelectedValue as string ?? ClockFonts.Default, ClockSize = ClockSize.Value,
+        IdleTimeoutSeconds = (int)(Idle.Value*60), HotkeyVirtualKey = _hotkeyVirtualKey,
+        HotkeyModifiers = _hotkeyModifiers
+    }.Normalize();
 
-    private void UpdateDensityLabel(double density) => DensityLabel.Text = $"{(int)Math.Round(density * 100)}%";
+    private void Reset(object sender, RoutedEventArgs e) =>
+        Apply(VisualProfile.Import(VisualProfile.Export(new()),Read()));
 
-    // ── Hotkey capture ────────────────────────────────────────────────────────
+    private void Attempt(Action action)
+    {
+        try { action(); }
+        catch (Exception ex) { MessageBox.Show(this,ex.Message,"Cyph3rfall",MessageBoxButton.OK,MessageBoxImage.Warning); }
+    }
+
+    private void Save(object sender, RoutedEventArgs e) => Attempt(() =>
+    {
+        var settings = Read();
+        new SettingsService().Save(settings);
+        Result = settings;
+        DialogResult = true;
+    });
+
+    private void Import(object sender, RoutedEventArgs e) => Attempt(() =>
+    {
+        var picker = new OpenFileDialog { Filter = "Cyph3rfall profile|*.json" };
+        if (picker.ShowDialog(this) != true) return;
+        if (new FileInfo(picker.FileName).Length > 1048576) throw new InvalidDataException("Profiles must be under 1 MB.");
+        Apply(VisualProfile.Import(File.ReadAllText(picker.FileName),Read()));
+    });
+
+    private void Export(object sender, RoutedEventArgs e) => Attempt(() =>
+    {
+        var picker = new SaveFileDialog { FileName = "Cyph3rfall.json", Filter = "Cyph3rfall profile|*.json" };
+        if (picker.ShowDialog(this) == true) File.WriteAllText(picker.FileName, VisualProfile.Export(Read()));
+    });
+
+    private void OpenLink(object sender, System.Windows.Navigation.RequestNavigateEventArgs e)
+    {
+        e.Handled = true;
+        Attempt(() => System.Diagnostics.Process.Start(
+            new System.Diagnostics.ProcessStartInfo(e.Uri.AbsoluteUri) { UseShellExecute = true }));
+    }
+
+    private async void CheckUpdates(object sender, RoutedEventArgs e)
+    {
+        CheckButton.IsEnabled = false;
+        UpdateStatus.Visibility = Visibility.Visible;
+        UpdateStatus.Text = "Checking Windows releases...";
+        try { UpdateStatus.Text = await ReleaseCheck.CheckAsync(); }
+        finally { CheckButton.IsEnabled = true; }
+    }
 
     private void RecordHotkeyButton_Click(object sender, RoutedEventArgs e)
     {
@@ -144,38 +269,5 @@ public partial class SettingsWindow : Window
         parts.Add(key.ToString());
 
         HotkeyDisplay.Text = string.Join("+", parts);
-    }
-
-    // ── OK / Cancel ──────────────────────────────────────────────────────────
-
-    private void OkButton_Click(object sender, RoutedEventArgs e)
-    {
-        var speed = SpeedSlow.IsChecked == true ? 0.5 : SpeedFast.IsChecked == true ? 2.0 : 1.0;
-        var glyphSize = SizeSmall.IsChecked == true ? 10 : SizeLarge.IsChecked == true ? 22 : 16;
-        var trailLength = TrailShort.IsChecked == true ? 12 : TrailLong.IsChecked == true ? 35 : 22;
-
-        Result = _originalSettings with
-        {
-            ColorPreset = (ColorPreset)ColorCombo.SelectedIndex,
-            SpeedMultiplier = speed,
-            Density = DensitySlider.Value,
-            GlyphSize = glyphSize,
-            TrailLength = trailLength,
-            ColumnSpacingIndex = ColumnsNarrow.IsChecked == true ? 1 : 0,
-            ShowGlow = GlowCheckbox.IsChecked == true,
-            ClassicDenseMode = DenseModeCheckbox.IsChecked == true,
-            PrimaryDisplayOnly = PrimaryDisplayCheckbox.IsChecked == true,
-            HotkeyVirtualKey = _hotkeyVirtualKey,
-            HotkeyModifiers = _hotkeyModifiers,
-        };
-
-        DialogResult = true;
-        Close();
-    }
-
-    private void CancelButton_Click(object sender, RoutedEventArgs e)
-    {
-        DialogResult = false;
-        Close();
     }
 }

@@ -33,7 +33,7 @@ public sealed class SettingsService
         {
             if (!File.Exists(_filePath)) return Cyph3rfallSettings.Default;
             var json = File.ReadAllText(_filePath);
-            return JsonSerializer.Deserialize<Cyph3rfallSettings>(json, JsonOptions)
+            return JsonSerializer.Deserialize<Cyph3rfallSettings>(json, JsonOptions)?.Normalize()
                    ?? Cyph3rfallSettings.Default;
         }
         catch
@@ -48,6 +48,12 @@ public sealed class SettingsService
         string? directory = Path.GetDirectoryName(_filePath);
         if (!string.IsNullOrEmpty(directory)) Directory.CreateDirectory(directory);
         var json = JsonSerializer.Serialize(settings, JsonOptions);
-        File.WriteAllText(_filePath, json);
+        var temp = _filePath + "." + Guid.NewGuid() + ".tmp";
+        try
+        {
+            File.WriteAllText(temp, json);
+            File.Move(temp, _filePath, true);
+        }
+        finally { File.Delete(temp); }
     }
 }

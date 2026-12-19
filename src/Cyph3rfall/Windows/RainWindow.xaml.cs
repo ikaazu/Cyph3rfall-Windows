@@ -23,7 +23,7 @@ public partial class RainWindow : Window
 
     private readonly DispatcherTimer _armTimer;
     private readonly Rectangle _deviceBounds;
-    private bool _armed;
+    private bool _armed, _closing;
 
     /// <summary>Raised on the first input event after the settle delay.</summary>
     public event EventHandler? DismissRequested;
@@ -45,6 +45,11 @@ public partial class RainWindow : Window
         Content = Canvas;
 
         PreviewMouseMove += OnInput;
+        PreviewTouchDown += (_, _) => DismissRequested?.Invoke(this, EventArgs.Empty);
+        Closing += (_, e) =>
+        {
+            if (!_closing) { e.Cancel = true; Dispatcher.InvokeAsync(() => DismissRequested?.Invoke(this, EventArgs.Empty)); }
+        };
         PreviewMouseDown += OnInput;
         PreviewKeyDown += OnInput;
         PreviewMouseWheel += OnInput;
@@ -98,6 +103,7 @@ public partial class RainWindow : Window
         };
         anim.Completed += (_, _) =>
         {
+            _closing = true;
             Close();
             onComplete();
         };
@@ -106,7 +112,7 @@ public partial class RainWindow : Window
 
     private void OnInput(object sender, InputEventArgs e)
     {
-        if (!_armed) return;
+        if (!_armed && e is MouseEventArgs && e is not MouseButtonEventArgs && e is not MouseWheelEventArgs) return;
         DismissRequested?.Invoke(this, EventArgs.Empty);
     }
 }

@@ -1,143 +1,83 @@
-# Cyph3rfall for Windows
+# Cyph3rfall for Windows 1.0
 
-A minimal Windows 11 port of [Cyph3rfall](https://cyph3rfall.app), the macOS ambient Matrix-rain
-screensaver. C#/.NET 10, WPF, no third-party runtime dependencies.
+Digital rain for Windows 11 x64. Cyph3rfall installs as a native Windows screen saver and appears alongside the built-in choices in **Screen Saver Settings**.
 
----
+[Windows releases](https://github.com/ikaazu/Cyph3rfall-Windows/releases) | [Website](https://cyph3rfall.app/#windows) | [macOS edition](https://github.com/ikaazu/Cyph3rfall)
 
-## Features (v1 — minimal port)
+![Cyph3rfall for Windows in dark mode with a green rain preview](docs/windows-dark.png)
 
-- Rain animation with all 9 color presets (Green, Amber, Cyan, White, Purple, Blue, Red, Orange, Pink)
-- Speed, density, glyph size, trail length, column spacing, glow toggle, Classic Dense Mode
-- System tray icon — Start Now, Settings, Launch at Login, Quit
-- Idle activation (configurable timeout)
-- Global hotkey to trigger Start Now
-- Multi-monitor support, one shared render loop driving every screen
-- Settings persisted as JSON in `%AppData%\Cyph3rfall\settings.json`
+## Install
 
-Not yet ported: message overlay, clock overlay, password lock, auto-update, import/export,
-Chromafall, Spectrafall — same tier as the macOS app's post-v1.0 polish.
+1. From **Releases**, download **Cyph3rfall-Windows-1.0-x64.zip**. Extract the entire ZIP.
+2. Close Screen Saver Settings. Right-click **Install.cmd** and choose **Run as administrator**. The installer copies and verifies Cyph3rfall.scr in Windows System32.
+3. Search Start for **Change screen saver**. Select **Cyph3rfall**, open **Settings**, then click **OK**. Use **Preview** to try it.
+4. Choose a wait time and your preferred sign-in behavior. Click **Apply**.
 
----
+The download includes the .NET runtime. No background app is required. See the [full instructions](distribution/Readme.txt) for upgrades and removal.
 
-## Requirements
+## Customize the rain
 
-- Windows 11 (Windows 10 should work but is untested)
-- .NET 10 SDK (selected by the repository's `global.json`)
-- No admin rights required for normal operation
+- Choose from nine colors, randomized Chromafall streams or the Spectrafall color cycle.
+- Adjust rain speed, density, glyph size, spacing, trails and glow in the live preview.
+- Show a clock and date with optional transparency, subtle movement and colors that follow the rain.
+- Watch the rain reveal a message of up to 30 characters, one passing stream at a time.
+- Use multiple displays, limit overlays to the primary screen and exchange visual profiles with the Mac edition.
 
----
+[Light mode screenshot](docs/windows-light.png) | [Release notes](CHANGELOG.md)
 
-## Build
+## Privacy
 
-```
-dotnet build Cyph3rfall.sln
-```
+Settings are saved in your Windows user profile. The screen saver makes no network requests. **About > Check for updates** contacts GitHub only when you click it. The site and email links open in your default apps.
 
-Run the tests:
+## Build and test
 
-```
-dotnet test
-```
+Install the .NET 10 SDK on Windows x64. From the repository root run
+`./scripts/Build-ScreenSaver.ps1` in PowerShell. This runs the tests and
+creates an unsigned self-contained saver and ZIP under artifacts.
+Use the current serviced SDK and runtime packs when rebuilding. The older
+Publish-Windows.ps1 is for EXE packaging experiments only.
 
-Run the app:
+For development run `dotnet run --project src/Cyph3rfall -- /c`.
 
-```
-dotnet run --project src/Cyph3rfall
-```
+| Argument | Behavior |
+| --- | --- |
+| /s | Full screen on every monitor, exit on input |
+| /c or /c:HWND | Modal settings with live preview |
+| /p HWND | Child preview attached to the selector |
+| /tray | Optional legacy tray companion |
+| No arguments | Settings |
 
-### Windows publish profiles
+Windows controls idle activation and sign-in on resume. The companion has its
+own optional timer and hotkey. 
 
-Build and measure every supported Windows x64 package:
+## Clock fonts
 
-```powershell
-.\scripts\Publish-Windows.ps1
-```
+The clock and date prefer Gill Sans MT, then Gill Sans Nova, Segoe UI and Arial.
+Installed user selections take priority, including existing Segoe UI choices.
+Missing font preferences survive saves and JSON round trips. Reset visuals
+restores the preferred default along with the other visual defaults.
+No font files are bundled.
 
-The script writes builds under `artifacts/publish/` and records build time, file count, size,
-executable hash, and output location in `publish-metrics.json`.
+## Rendering and profiles
 
-| Profile | Purpose |
-|---|---|
-| `FrameworkDependent` | Small developer build; requires the .NET 10 Desktop Runtime |
-| `Portable` | Uncompressed, self-contained single executable |
-| `PortableCompressed` | Smaller portable executable; trades some startup work for size |
-| `PortableReadyToRun` | Startup experiment with ahead-of-time compiled assemblies |
+RainCanvas composites the cached glyph masks into a WriteableBitmap and
+uploads changed tiles. Full-screen movement uses elapsed compositor time with eight vertical
+subpixel positions per pixel. Character swaps and flashes keep a fixed 60 Hz
+simulation clock. Long stalls are capped at 50 ms. Actual frame rate depends
+on the compositor, display refresh rate and graphics workload.
+Chromafall picks a new preset on wrap. Spectrafall interpolates the Mac hue
+sequence over 90, 45 or 20 seconds per transition. The clock uses Windows
+regional formats. Primary-only applies to overlays while rain covers all displays.
 
-Use `-Profile PortableCompressed` to build one profile. Sign only after publishing because any
-later change invalidates the executable signature.
+VisualProfile maps Mac v1 JSON to Windows properties. Startup, shortcuts and
+idle timeout stay local. Test existing settings with a backup before deploying.
 
----
+## Validation before distribution
 
-## Known items to verify on real hardware
+Check selector preview refresh after saving. Test sleep and resume, Windows
+sign-in, mixed DPI displays and hot-plug on the target hardware. Run performance
+checks at maximum density on 4K screens. Sign the final SCR after publishing
+if distributing under a verified publisher.
 
-Confirmed working: build is clean, all unit tests pass, and rain renders smoothly with no
-crashes, verified both in a Windows 11 VM (Parallels on Apple Silicon) and on real hardware
-(Ryzen 7 5800X + RTX 3080, 4K). The Windows renderer includes six complementary performance and
-platform adaptations — see `Rendering/RainCanvas.cs` and the git history for implementation detail:
-
-1. **Per-glyph GPU draw calls** — the original approach drew every glyph as its own
-   `DrawingContext.DrawImage` call. With hundreds of columns and dozens of trail glyphs each,
-   that's thousands of individual draw submissions per frame — fine on real hardware, but pegged
-   a virtualized display adapter (Parallels) at 100% GPU with the CPU idle. Fixed by compositing
-   the whole frame into one `WriteableBitmap` on the CPU and issuing a single `DrawImage` per
-   frame regardless of column count.
-2. **Per-pixel floating-point blend cost** — even after (1), the CPU-side blend loop used
-   `double` math and `Math.Clamp` per pixel; at 4K with a few thousand glyph blends per frame this
-   was a measurable cost on real hardware. Replaced with integer fixed-point blending (see the
-   `BlendGlyph` doc comment for the bounds proof that makes clamping unnecessary).
-3. **Whole-frame GPU texture upload every frame** — `WriteableBitmap.AddDirtyRect` was called on
-   the entire frame buffer every frame regardless of how little changed, forcing a ~33MB re-upload
-   at 4K on every frame, independent of density (confirmed: this didn't improve even at 10%
-   density, and showed as GPU load rather than CPU). Fixed with 64-pixel dirty tiles for the
-   current and previous frames; dense scenes fall back to one upload when that is cheaper.
-4. **Refresh-rate-dependent simulation work** — the compositor callback follows display refresh,
-   so a 240 Hz monitor previously advanced columns four times as often as the 60 FPS output
-   required. A fixed-step scheduler now advances and redraws together at 60 Hz with bounded catch-up.
-5. **Transparent glyph scanning** — the original atlas stored every pixel in each square glyph
-   cell. It now stores only visible premultiplied-BGRA row runs, and trail opacity is precomputed
-   when a column changes rather than recalculated for every glyph every frame.
-6. **Mixed-DPI monitor mapping** — monitor rectangles are applied to HWNDs in physical pixels,
-   while every canvas sizes its framebuffer and animation geometry for its monitor's actual DPI.
-
-Also identified, not a code bug: enabling **HDR** on the display caused a distinct flickering
-artifact on top of the above — Windows' compositor does extra tone-mapping for SDR content (this
-app doesn't render anything HDR-aware) on an HDR-enabled desktop, and that's compositor-level
-overhead outside the app's control. Disabling HDR eliminated it entirely.
-
-After all of the above, a small amount of residual frame-time jitter remains on 4K real hardware —
-judged minor enough not to be worth further chasing for v1; likely just normal frame-pacing
-variance for a continuous animation on a general-purpose (non-realtime) OS.
-
-Still unverified:
-
-- **Glow rendering** — simplified to a same-size white underlay at partial opacity behind the head
-  glyph, not a true blur (the earlier scaled halo approach was dropped along with the per-glyph
-  GPU draw calls fixed above). Worth a visual pass to see if it reads as "glow" convincingly
-  enough, or needs more presence.
-- **Hotkey capture UX** — `SettingsWindow`'s "Record…" button captures the next non-modifier
-  keypress via `PreviewKeyDown`. Untested against edge cases like `PrintScreen` or IME input.
-- **General visual parity** — glyph pool weighting, column density math, and fade timings are
-  ported 1:1 from the macOS app's Swift source, but font metrics differ between AppKit and WPF
-  (`Consolas` here vs. `.monospacedSystemFont` on Mac), so exact spacing/proportions will need a
-  side-by-side comparison pass.
-- **Real multi-monitor** — verified on one display (VM and real hardware); not yet tested with
-  more than one screen attached.
-
----
-
-## Architecture notes
-
-- `Rendering/GlyphAtlas.cs` pre-renders each (character, color) pair once into compact visible
-  premultiplied-BGRA32 row runs and caches them — mirrors the macOS app's `GlyphAtlas.swift`
-  (CGImage-based) in intent without scanning transparent pixels in the hot loop.
-- `Rendering/RainCanvas.cs` composites a frame into one `WriteableBitmap` via manual unsafe
-  pointer blending in integer fixed-point (premultiplied-alpha "over" compositing), then issues a
-  single `DrawingContext.DrawImage` call per frame. `ComposeFrame` tracks dirty tiles for the
-  current and previous frames, coalesces adjacent tiles, and switches to a full update when tile
-  coverage or rectangle count makes that cheaper.
-- `Services/RainSessionService.cs` drives every monitor's `RainCanvas` from a single
-  `CompositionTarget.Rendering` subscription through a fixed 60 Hz scheduler — mirrors the macOS
-  app's shared `CVDisplayLink` while avoiding extra work on high-refresh monitors.
-- `NativeMethods.cs` holds every Win32 P/Invoke declaration in one place, matching the sibling
-  [SaverSwitch](../SaverSwitch) project's convention.
+Original project by Greg Stock. [Mac version](https://github.com/ikaazu/Cyph3rfall)
+and [Windows repository](https://github.com/ikaazu/Cyph3rfall-Windows).

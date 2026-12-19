@@ -16,6 +16,56 @@ public class GlyphColumnTests
         Assert.True(col.HeadY <= 0);
     }
 
+    [Theory]
+    [InlineData(.5, 2160, 24)]
+    [InlineData(1, 2160, 24)]
+    [InlineData(2, 1080, 16)]
+    public void NewStreamsKeepEnteringUntilReplacementsCanArrive(double speed, int height, int cell)
+    {
+        var settings = Settings with { SpeedMultiplier = speed, TrailLength = 20 };
+        var columns = Enumerable.Range(0,240)
+            .Select(i => new GlyphColumn(i, i * cell, height, cell, settings, 10)).ToArray();
+        GlyphColumn.ScheduleEntries(columns, height, cell, settings, new Random(17));
+        double[] starts = columns.Select(c => (-cell - 11 - c.HeadY) / c.Speed).Order().ToArray();
+        Assert.Equal(0, starts[0]);
+        // No recycled stream can cover the screen faster than this.
+        double earliestReturn = height / (220 * speed);
+        for (int i = 0; i < 8; i++)
+        {
+            double begin = i * earliestReturn / 8;
+            double end = (i + 1) * earliestReturn / 8;
+            Assert.InRange(starts.Count(t => t >= begin && t < end), 10, 20);
+        }
+        Assert.True(starts.Last() > earliestReturn * 2);
+    }
+
+    [Fact]
+    public void FourKStartupMatchesOngoingArrivalRate()
+    {
+        // 160 tracks at 24 pixels and 1.5 streams per track.
+        var settings = Settings with { TrailLength = 20, Density = 1.5 };
+        int[] arrivals = new int[12];
+        for (int run = 0; run < 12; run++)
+        {
+            var streams = Enumerable.Range(0,240)
+                .Select(i => new GlyphColumn(i,0,2160,24,settings,10)).ToArray();
+            GlyphColumn.ScheduleEntries(streams,2160,24,settings,new Random(run));
+            for (int tick = 0; tick < 3600; tick++)
+                foreach (var stream in streams)
+                {
+                    var last = stream.HeadY;
+                    stream.Update(1d/60,0);
+                    if (last < 0 && stream.HeadY >= 0) arrivals[tick/300]++;
+                    if (stream.IsOffScreen) stream.Reset(settings);
+                }
+        }
+        double baseline = arrivals.Skip(6).Average();
+        foreach (int count in arrivals.Take(6))
+            Assert.InRange((double)count, baseline * .75, baseline * 1.25);
+        if (Environment.GetEnvironmentVariable("CYPH_PREVIEW") is string folder)
+            File.WriteAllText(Path.Combine(folder,"arrivals.txt"),string.Join(", ",arrivals.Select(n => n / 12d)));
+    }
+
     [Fact]
     public void Update_MovesHeadDownwardBySpeedTimesDelta()
     {

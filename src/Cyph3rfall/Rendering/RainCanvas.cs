@@ -27,9 +27,9 @@ namespace Cyph3rfall.Rendering;
 /// update when many small uploads would cost more.
 ///
 /// Driven externally: RainSessionService advances physics and redraws at a
-/// fixed 60 Hz regardless of the monitor compositor's callback rate.
+/// variable display cadence while character effects retain their 60 Hz timing.
 /// </summary>
-public sealed class RainCanvas : FrameworkElement
+public sealed partial class RainCanvas : FrameworkElement
 {
     private Cyph3rfallSettings _settings = Cyph3rfallSettings.Default;
     public Cyph3rfallSettings Settings
@@ -37,14 +37,34 @@ public sealed class RainCanvas : FrameworkElement
         get => _settings;
         set
         {
-            _settings = value;
+            var previous = _settings;
+            _settings = value.Normalize();
+            if (previous.MessageEnabled == _settings.MessageEnabled &&
+                (!_settings.MessageEnabled || (previous.Message == _settings.Message &&
+                    previous.PrimaryDisplayOnly == _settings.PrimaryDisplayOnly)) &&
+                previous.GlyphSize == _settings.GlyphSize && previous.TrailLength == _settings.TrailLength &&
+                previous.Density == _settings.Density &&
+                previous.ClassicDenseMode == _settings.ClassicDenseMode && previous.ColumnSpacingIndex == _settings.ColumnSpacingIndex)
+            {
+                // Keep the visible streams and message in place when speed changes.
+                if (previous.SpeedMultiplier != _settings.SpeedMultiplier)
+                {
+                    double ratio = _settings.SpeedMultiplier / previous.SpeedMultiplier;
+                    foreach (var column in _columns) column.ScaleSpeed(ratio);
+                    _effective = _effective with { SpeedMultiplier = _settings.SpeedMultiplier * _dpi.DpiScaleY };
+                }
+                return;
+            }
             Rebuild();
         }
     }
 
+    internal RainMessage? MessageRow { get; private set; }
+    private double _cellPixels;
     private readonly GlyphAtlas _atlas = new();
+    internal IReadOnlyList<GlyphColumn> Columns => _columns;
     private readonly List<GlyphColumn> _columns = new();
-    private double _columnStep;
+    private Cyph3rfallSettings _effective = new();
 
     private WriteableBitmap? _frameBuffer;
     private int _pixelWidth;
@@ -72,13 +92,26 @@ public sealed class RainCanvas : FrameworkElement
     }
 
     /// <summary>Advances physics for one frame. Does not trigger a redraw.</summary>
+    private double _previewEffects;
     public void Tick(double dt)
     {
+        _previewEffects += dt * 60;
+        int steps = (int)_previewEffects;
+        _previewEffects -= steps;
+        Tick(dt, Math.Min(3, steps));
+    }
+
+    internal void Tick(double dt, int effectSteps)
+    {
+        _time += dt;
+        MessageRow?.Advance(dt);
         foreach (var col in _columns)
         {
-            col.Update(dt);
+            double before = col.HeadY;
+            col.Update(dt, effectSteps);
+            MessageRow?.Cross(col.ColumnIndex, before, col.HeadY);
             if (col.IsOffScreen)
-                col.Reset(_settings);
+                col.Reset(_effective);
         }
     }
 
@@ -93,48 +126,76 @@ public sealed class RainCanvas : FrameworkElement
 
         double cell = _settings.GlyphSize * _dpi.DpiScaleY;
         double spacingMultiplier = _settings.ColumnSpacingIndex == 0 ? 1.00 : 0.75;
+        string phrase = _settings.MessageEnabled && (IsPrimary || !_settings.PrimaryDisplayOnly)
+            ? _settings.Message.Trim() : "";
+        int count = System.Globalization.StringInfo.ParseCombiningCharacters(phrase).Length;
+        // Fit small preview surfaces by shrinking the entire grid together.
+        if (count > 0) cell = Math.Min(cell, Math.Max(1, Math.Floor(size.Width / count)) / spacingMultiplier);
+        _cellPixels = cell;
         double colStep = Math.Ceiling(cell * spacingMultiplier);
-        _columnStep = colStep;
+
 
         _atlas.Configure(cell, MonoTypeface, cell * 0.85);
-        _atlas.Invalidate();
-        _atlas.PrewarmPreset(_settings.ColorPreset, MatrixGlyphPool.Glyphs);
+        _atlas.ConfigureGlow((int)Math.Ceiling(10 * _dpi.DpiScaleY));
+        // Populate before motion begins so a rare character never incurs
+        // a synchronous text rasterization in the middle of a frame.
+        foreach (char glyph in MatrixGlyphPool.Glyphs)
+        {
+            _atlas.Mask(glyph, 0);
+            if (_settings.ShowGlow) _atlas.Halo(glyph, 0);
+        }
 
-        // Classic Dense Mode overrides density, trail length, and minimum speed.
+
+        // Classic changes the stream layout only.
         double effectiveDensity = _settings.ClassicDenseMode ? 1.0 : Math.Max(0.01, _settings.Density);
         int effectiveTrailLength = _settings.ClassicDenseMode
             ? Math.Min(_settings.TrailLength, 12)
             : _settings.TrailLength;
-        double effectiveSpeed = _settings.ClassicDenseMode
-            ? Math.Max(_settings.SpeedMultiplier, 1.5)
-            : _settings.SpeedMultiplier;
 
-        var effectiveSettings = _settings with
+        var effectiveSettings = _effective = _settings with
         {
             Density = effectiveDensity,
             TrailLength = effectiveTrailLength,
-            SpeedMultiplier = effectiveSpeed * _dpi.DpiScaleY,
+            SpeedMultiplier = _settings.SpeedMultiplier * _dpi.DpiScaleY,
         };
 
         // Density 0..1 = probability a slot gets one stream.
         // Density >1 = every slot gets floor(density) streams, plus the
         // fractional remainder as the probability of one extra.
         int totalSlots = Math.Max(1, (int)(size.Width / colStep));
+        // Equal margins on either side of the message, even for odd lengths.
+        if (count > 0 && totalSlots > count && (totalSlots - count) % 2 != 0) totalSlots--;
+        MessageRow = count == 0 ? null : new RainMessage(phrase, totalSlots, size.Height, cell);
         int guaranteed = (int)effectiveDensity;
         double extraProb = effectiveDensity - guaranteed;
 
         double columnOffset = (size.Width - totalSlots * colStep) / 2.0;
 
+        if (MessageRow != null)
+            columnOffset += PrepareMessage(MessageRow, columnOffset, colStep, cell);
+        else
+        {
+            _letters = [];
+            _letterHalos = [];
+        }
+
         _columns.Clear();
         var rnd = System.Random.Shared;
+        int padding = _settings.ShowGlow ? _atlas.GlowRadius : 0;
         for (int i = 0; i < totalSlots; i++)
         {
             double x = columnOffset + i * colStep;
             for (int s = 0; s < guaranteed; s++)
-                _columns.Add(new GlyphColumn(i, x, size.Height, cell, effectiveSettings));
-            if (rnd.NextDouble() < extraProb)
-                _columns.Add(new GlyphColumn(i, x, size.Height, cell, effectiveSettings));
+                _columns.Add(new GlyphColumn(i, x, size.Height, cell, effectiveSettings, padding));
+            if (rnd.NextDouble() < extraProb || (guaranteed == 0 && MessageRow?.Contains(i) == true))
+                _columns.Add(new GlyphColumn(i, x, size.Height, cell, effectiveSettings, padding));
         }
+
+        // Only the settings editor needs immediate feedback while dragging sliders.
+        if (QuickPreview)
+            foreach (var column in _columns) column.PopulateSettingsPreview();
+        else
+            GlyphColumn.ScheduleEntries(_columns, size.Height, cell, effectiveSettings, rnd);
 
         // Layout/settings just changed wholesale — the next composited frame
         // can't rely on last frame's tracked region, so force one full clear.
@@ -167,11 +228,13 @@ public sealed class RainCanvas : FrameworkElement
 
     protected override void OnRender(DrawingContext dc)
     {
+        if (ActualWidth <= 0 || ActualHeight <= 0) return;
         EnsureFrameBuffer();
         if (_frameBuffer is null) return;
 
         ComposeFrame(_frameBuffer);
         dc.DrawImage(_frameBuffer, new Rect(0, 0, ActualWidth, ActualHeight));
+        DrawOverlay(dc);
     }
 
     private unsafe void ComposeFrame(WriteableBitmap frame)
@@ -182,20 +245,35 @@ public sealed class RainCanvas : FrameworkElement
             byte* basePtr = (byte*)frame.BackBuffer;
             int stride = frame.BackBufferStride;
 
-            double cell = _settings.GlyphSize * _dpi.DpiScaleY;
-            int fgColorId = (int)_settings.ColorPreset * 2;
-            int headColorId = (int)_settings.ColorPreset * 2 + 1;
-            Color fg = ColorPresetPalette.Foreground(_settings.ColorPreset);
-            Color head = ColorPresetPalette.Head(_settings.ColorPreset);
+            double cell = _cellPixels;
+            var (fg, head) = Palette();
 
             if (_currentDirtyTiles is null || _previousDirtyTiles is null) return;
 
             // Pass 1 — mark tiles occupied by the current frame. The union of
             // current and previous tiles covers both drawing and erasure.
             _currentDirtyTiles.Clear();
+            // One conservative rectangle per stream, including the extra
+            // bottom row used by fractional vertical positioning.
             foreach (var col in _columns)
-                DrawColumn(basePtr, stride, col, cell, fgColorId, headColorId, fg, head,
-                    blend: false, _currentDirtyTiles);
+            {
+                int x = Math.Max(0, (int)Math.Round(col.X));
+                if (_settings.ShowGlow)
+                {
+                    int radius = _atlas.GlowRadius;
+                    int side = _atlas.CellPixelSize + 2 * radius;
+                    _currentDirtyTiles.Mark(new Int32Rect(x - radius, Position(col.HeadY).Row - radius, side, side + 1));
+                }
+                int right = Math.Min(_pixelWidth, x + _atlas.CellPixelSize);
+                int top = Math.Max(0, (int)Math.Floor(col.HeadY - (col.TrailLength - 1) * cell));
+                int bottom = Math.Min(_pixelHeight, (int)Math.Floor(col.HeadY) + _atlas.CellPixelSize + 1);
+                if (top < bottom && x < right)
+                    _currentDirtyTiles.Mark(new Int32Rect(x,top,right-x,bottom-top));
+            }
+
+            bool lightMessage = _settings.ShowGlow && MessageRow is { Lit: > 0, Alpha: > .4 };
+            if (lightMessage)
+                foreach (var halo in _letterHalos) _currentDirtyTiles.Mark(halo.Bounds);
 
             _dirtyRectangles.Clear();
             if (_forceFullClear)
@@ -218,10 +296,21 @@ public sealed class RainCanvas : FrameworkElement
             foreach (var rectangle in _dirtyRectangles)
                 ClearRegionToOpaqueBlack(basePtr, stride, rectangle);
 
-            // Pass 2 — actually blend. Bounds accumulators are unused here.
             foreach (var col in _columns)
-                DrawColumn(basePtr, stride, col, cell, fgColorId, headColorId, fg, head,
-                    blend: true, dirtyTiles: null);
+                DrawColumn(basePtr, stride, col, cell, fg, head);
+
+            if (lightMessage)
+            {
+                var row = MessageRow!;
+                byte strength = (byte)Math.Round(255 * .7 * row.Alpha);
+                var tint = Table(fg);
+                for (int i = 0; i < _letterHalos.Length; i++)
+                {
+                    if ((row.Lit & (1u << i)) == 0) continue;
+                    var (mask, bounds) = _letterHalos[i];
+                    BlendGlyph(basePtr, stride, _pixelWidth, _pixelHeight, mask, bounds.X, bounds.Y, strength, tint);
+                }
+            }
 
             foreach (var rectangle in _dirtyRectangles)
                 frame.AddDirtyRect(rectangle);
@@ -241,108 +330,63 @@ public sealed class RainCanvas : FrameworkElement
         for (int y = rectangle.Y; y < rectangle.Y + rectangle.Height; y++)
         {
             uint* row = (uint*)(basePtr + y * stride) + rectangle.X;
-            for (int x = 0; x < rectangle.Width; x++)
-                row[x] = 0xFF000000;
+            new Span<uint>(row, rectangle.Width).Fill(0xFF000000);
         }
     }
 
-    /// <summary>
-    /// Iterates every visible glyph in the column. When blend is false, only
-    /// expands the (minX,minY)-(maxX,maxY) bounds that WOULD be touched — no
-    /// pixel writes, no atlas lookups. When true, actually composites. Both
-    /// passes share the same geometry/clipping logic so they can't drift out
-    /// of sync with each other.
-    /// </summary>
-    private unsafe void DrawColumn(byte* frameBase, int frameStride, GlyphColumn col, double cell,
-        int fgColorId, int headColorId, Color fg, Color head, bool blend,
-        DirtyTileMap? dirtyTiles)
+    internal static (int Row, int Phase) Position(double y)
     {
-        double viewH = _pixelHeight;
-        // TrailLength, not Glyphs.Length — the array's capacity can exceed
-        // the logical trail length (see GlyphColumn.Reset).
-        int count = col.TrailLength;
-        int cellPx = _atlas.CellPixelSize;
+        int units = (int)Math.Floor(y * GlyphAtlas.Phases + .5);
+        // Arithmetic shift rounds negative screen coordinates down.
+        return (units >> 3, units & (GlyphAtlas.Phases - 1));
+    }
 
-        for (int i = 0; i < count; i++)
+    private unsafe void DrawColumn(byte* frameBase, int stride, GlyphColumn col, double cell,
+        Color fg, Color head)
+    {
+        if (_settings.Chromafall)
         {
-            double glyphTop = col.HeadY - i * cell;
-            if (glyphTop + cell <= 0 || glyphTop >= viewH) continue;
-
-            int destX = (int)Math.Round(col.X);
-            int destY = (int)Math.Round(glyphTop);
-
-            if (i == 0)
+            fg = ColorPresetPalette.Foreground(col.Tint);
+            head = ColorPresetPalette.Head(col.Tint);
+        }
+        var trailTable = Table(fg);
+        int x = (int)Math.Round(col.X);
+        for (int i = 0; i < col.TrailLength; i++)
+        {
+            var (y, phase) = Position(col.HeadY - i * cell);
+            if (i == 0 && _settings.ShowGlow)
             {
-                // Head glyph — always full opacity. Glow is a same-size white
-                // underlay at partial opacity rather than a scaled/blurred
-                // halo — scaling would need resampling in the manual blend
-                // path below, which isn't worth the risk for this pass.
-                bool flash = col.FlashTimer > 0;
-                int colorId = flash ? GlyphAtlas.WhiteId : headColorId;
-                Color color = flash ? Colors.White : head;
-
-                if (_settings.ShowGlow)
-                {
-                    GlyphRaster? whiteRaster = blend
-                        ? _atlas.RasterFor(col.Glyphs[0], GlyphAtlas.WhiteId, Colors.White)
-                        : null;
-                    Touch(frameBase, frameStride, blend, whiteRaster, cellPx, destX, destY, 89,
-                        dirtyTiles);
-                }
-
-                GlyphRaster? raster = blend ? _atlas.RasterFor(col.Glyphs[0], colorId, color) : null;
-                Touch(frameBase, frameStride, blend, raster, cellPx, destX, destY, 255,
-                    dirtyTiles);
+                int r = _atlas.GlowRadius;
+                if (y + _atlas.CellPixelSize + r + 1 > 0 && y - r < _pixelHeight)
+                    BlendGlyph(frameBase, stride, _pixelWidth, _pixelHeight,
+                        _atlas.Halo(col.Glyphs[0], phase), x - r, y - r, 204,
+                        col.FlashTimer > 0 ? Table(Colors.White) : trailTable);
             }
-            else
-            {
-                byte opacity = col.TrailOpacities[i];
-                if (opacity == 0) continue;
-
-                GlyphRaster? raster = blend ? _atlas.RasterFor(col.Glyphs[i], fgColorId, fg) : null;
-                Touch(frameBase, frameStride, blend, raster, cellPx, destX, destY, opacity,
-                    dirtyTiles);
-            }
+            if (y + _atlas.CellPixelSize + 1 <= 0) break;
+            if (y >= _pixelHeight) continue;
+            byte alpha = i == 0 ? (byte)255 : col.TrailOpacities[i];
+            if (alpha == 0) continue;
+            var mask = _atlas.Mask(col.Glyphs[i], phase);
+            var color = i != 0 ? trailTable : Table(col.FlashTimer > 0 ? Colors.White : head);
+            BlendGlyph(frameBase, stride, _pixelWidth, _pixelHeight, mask, x, y, alpha, color);
         }
     }
 
-    private unsafe void Touch(byte* frameBase, int frameStride, bool blend, GlyphRaster? glyphRaster,
-        int glyphSize, int destX, int destY, byte opacity,
-        DirtyTileMap? dirtyTiles)
+    // Reuse the 256 possible premultiplied colors for each active tint.
+    // Spectrafall changes hues over time, so bound the cache.
+    private readonly Dictionary<Color,uint[]> _tintTables = new();
+    private uint[] Table(Color tint)
     {
-        int clippedMinX = Math.Max(0, destX);
-        int clippedMinY = Math.Max(0, destY);
-        int clippedMaxX = Math.Min(_pixelWidth, destX + glyphSize);
-        int clippedMaxY = Math.Min(_pixelHeight, destY + glyphSize);
-        if (clippedMinX >= clippedMaxX || clippedMinY >= clippedMaxY) return;
-
-        dirtyTiles?.Mark(new Int32Rect(
-            clippedMinX,
-            clippedMinY,
-            clippedMaxX - clippedMinX,
-            clippedMaxY - clippedMinY));
-
-        if (blend && glyphRaster is not null)
-            BlendGlyph(frameBase, frameStride, _pixelWidth, _pixelHeight, glyphRaster, destX, destY, opacity);
+        if (_tintTables.TryGetValue(tint, out var table)) return table;
+        if (_tintTables.Count >= 64) _tintTables.Clear();
+        table = new uint[256];
+        for (int a = 0; a < 256; a++)
+            table[a] = 0xff000000u | (uint)((tint.R*a/255 << 16) | (tint.G*a/255 << 8) | tint.B*a/255);
+        return _tintTables[tint] = table;
     }
 
-    /// <summary>
-    /// Alpha-blends the visible runs of a cached premultiplied-BGRA32 glyph
-    /// into the frame buffer at (destX, destY), clipped to the frame buffer's
-    /// bounds, with an extra uniform opacity multiplier applied on top of each
-    /// pixel's own alpha. Standard "over" compositing for premultiplied alpha,
-    /// done in integer fixed-point (0-255 scale) rather than per-pixel double
-    /// math — at 4K with a few thousand glyphs per frame the floating-point
-    /// version was a measurable cost even after the GPU-draw-call fix.
-    ///
-    /// No clamping is needed: since premultiplied alpha guarantees each color
-    /// byte is never greater than the pixel's own alpha byte (srcRow[c] &lt;= srcA),
-    /// it follows that sB &lt;= srcA*scaledAlpha/255 = effA, and dstRow[c] &lt;= 255
-    /// so dstRow[c]*invA/255 &lt;= invA — meaning sB + dstRow[c]*invA/255 is always
-    /// &lt;= effA + invA == 255 exactly.
-    /// </summary>
     private static unsafe void BlendGlyph(byte* frameBase, int frameStride, int frameWidth, int frameHeight,
-        GlyphRaster glyph, int destX, int destY, byte scaledAlpha)
+        GlyphRaster glyph, int destX, int destY, byte scaledAlpha, uint[] table)
     {
         if (scaledAlpha == 0 || glyph.Runs.Length == 0) return;
 
@@ -371,22 +415,17 @@ public sealed class RainCanvas : FrameworkElement
 
                 for (int col = 0; col < length; col++)
                 {
-                    int srcA = srcRow[3];
-                    if (srcA != 0)
+                    int alpha = srcRow[3] * scaledAlpha / 255;
+                    uint source = table[alpha];
+                    if (*(uint*)dstRow == 0xff000000u || alpha == 255)
+                        *(uint*)dstRow = source;
+                    else
                     {
-                        int effA = (srcA * scaledAlpha) / 255;
-                        int invA = 255 - effA;
-
-                        int sB = (srcRow[0] * scaledAlpha) / 255;
-                        int sG = (srcRow[1] * scaledAlpha) / 255;
-                        int sR = (srcRow[2] * scaledAlpha) / 255;
-
-                        dstRow[0] = (byte)(sB + (dstRow[0] * invA) / 255);
-                        dstRow[1] = (byte)(sG + (dstRow[1] * invA) / 255);
-                        dstRow[2] = (byte)(sR + (dstRow[2] * invA) / 255);
-                        // dstRow[3] stays 255 — the frame buffer is always opaque.
+                        int inverse = 255 - alpha;
+                        dstRow[0] = (byte)((byte)source + dstRow[0] * inverse / 255);
+                        dstRow[1] = (byte)((byte)(source >> 8) + dstRow[1] * inverse / 255);
+                        dstRow[2] = (byte)((byte)(source >> 16) + dstRow[2] * inverse / 255);
                     }
-
                     srcRow += 4;
                     dstRow += 4;
                 }

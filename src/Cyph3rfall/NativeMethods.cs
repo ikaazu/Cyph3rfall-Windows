@@ -16,6 +16,13 @@ internal static class NativeMethods
 
     // ── Physical monitor window placement ───────────────────────────────────
 
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct WindowRect { public int Left, Top, Right, Bottom; }
+
+    [DllImport("user32.dll")]
+    internal static extern bool GetWindowRect(nint handle, out WindowRect rect);
+
+    public const uint SWP_NOSIZE = 0x0001;
     public const uint SWP_NOZORDER = 0x0004;
     public const uint SWP_NOACTIVATE = 0x0010;
 

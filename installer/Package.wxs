@@ -11,6 +11,20 @@
       <RegistrySearch Id="ReadBuild" Root="HKLM" Key="SOFTWARE\Microsoft\Windows NT\CurrentVersion"
                       Name="CurrentBuildNumber" Type="raw" Bitness="always64" />
     </Property>
+    <!-- Do not adopt an unrelated, unversioned or newer unmanaged file.
+         MSI compares languages at an exact minimum, so start one revision below 1.0. -->
+    <Property Id="EXISTINGSAVER" Secure="yes">
+      <DirectorySearch Id="FindExisting" Path="[System64Folder]" Depth="0">
+        <FileSearch Id="ExistingFile" Name="Cyph3rfall.scr" />
+      </DirectorySearch>
+    </Property>
+    <Property Id="LEGACYSAVER" Secure="yes">
+      <DirectorySearch Id="FindLegacy" Path="[System64Folder]" Depth="0">
+        <FileSearch Id="LegacyFile" Name="Cyph3rfall.scr" MinVersion="0.9.65535.65535" MaxVersion="1.0.0.0" />
+      </DirectorySearch>
+    </Property>
+    <Launch Condition="Installed OR WIX_UPGRADE_DETECTED OR NOT EXISTINGSAVER OR LEGACYSAVER"
+            Message="Setup found an unmanaged Cyph3rfall.scr other than version 1.0 in System32. Review that file before installing. Setup has left it in place." />
     <?if $(var.TestBuild) = true ?>
     <!-- windows-2025 CI is Server. Never relax the production platform check. -->
     <Launch Condition="Installed OR (VersionNT64 AND MsiAMD64 AND OSBUILD &gt;= 22000)"

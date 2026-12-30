@@ -50,3 +50,14 @@ foreach ($scenario in 'clean','legacy','reinstall') {
     }
     if ((Get-FileHash $sentinel).Hash -ne $before) { throw 'User settings changed.' }
 }
+
+# An unmanaged 1.1 must not be silently taken over, even if the name matches.
+Copy-Item -LiteralPath $source -Destination $target
+$log = Join-Path $env:RUNNER_TEMP 'cyph3rfall-collision.log'
+$argsLine = '/i "{0}" /qn /norestart /L*v "{1}"' -f $package,$log
+$collision = Start-Process "$env:SystemRoot\System32\msiexec.exe" -ArgumentList $argsLine -Wait -PassThru
+if ($collision.ExitCode -ne 1603 -or !(Select-String -LiteralPath $log -SimpleMatch 'unmanaged Cyph3rfall.scr' -Quiet)) {
+    throw 'Expected setup to refuse the unmanaged file.'
+}
+Assert-InstalledSaver
+Write-Host 'Unmanaged file left intact.'

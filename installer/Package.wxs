@@ -30,7 +30,27 @@
 
     <!-- Native MSI dialogs only. No custom actions, scripts or post-install launch. -->
     <Property Id="DefaultUIFont" Value="BodyFont" />
+    <UIRef Id="WixUI_Common" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALTEXT"
+              Value="Search Start for Change screen saver. Select Cyph3rfall, review Settings and Preview, then click Apply. Windows controls the wait time and sign-in on resume." />
     <UI>
+      <TextStyle Id="WixUI_Font_Normal" FaceName="Segoe UI" Size="8" />
+      <TextStyle Id="WixUI_Font_Bigger" FaceName="Segoe UI" Size="12" />
+      <TextStyle Id="WixUI_Font_Title" FaceName="Segoe UI" Size="9" Bold="yes" />
+      <DialogRef Id="ErrorDlg" />
+      <DialogRef Id="FatalError" />
+      <DialogRef Id="UserExit" />
+      <DialogRef Id="FilesInUse" />
+      <DialogRef Id="MsiRMFilesInUse" />
+      <DialogRef Id="PrepareDlg" />
+      <DialogRef Id="ProgressDlg" />
+      <DialogRef Id="ResumeDlg" />
+      <Publish Dialog="ExitDialog" Control="Finish" Event="EndDialog" Value="Return" Order="999" />
+      <Publish Dialog="MaintenanceWelcomeDlg" Control="Next" Event="NewDialog" Value="MaintenanceTypeDlg" />
+      <Publish Dialog="MaintenanceTypeDlg" Control="Back" Event="NewDialog" Value="MaintenanceWelcomeDlg" />
+      <Publish Dialog="MaintenanceTypeDlg" Control="RepairButton" Event="NewDialog" Value="VerifyReadyDlg" />
+      <Publish Dialog="MaintenanceTypeDlg" Control="RemoveButton" Event="NewDialog" Value="VerifyReadyDlg" />
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="MaintenanceTypeDlg" />
       <TextStyle Id="BodyFont" FaceName="Segoe UI" Size="9" />
       <TextStyle Id="TitleFont" FaceName="Segoe UI" Size="14" Bold="yes" Green="106" />
       <Dialog Id="ConfirmSaver" Width="350" Height="186" Title="Cyph3rfall Setup">
@@ -46,17 +66,8 @@
           <Publish Event="EndDialog" Value="Exit" />
         </Control>
       </Dialog>
-      <Dialog Id="SaverReady" Width="350" Height="132" Title="Cyph3rfall Setup">
-        <Control Id="Title" Type="Text" X="16" Y="12" Width="318" Height="24" Text="{\TitleFont}Cyph3rfall is installed" />
-        <Control Id="Instructions" Type="Text" X="16" Y="45" Width="318" Height="40"
-                 Text="Search Start for Change screen saver. Choose Cyph3rfall, review Settings and Preview, then select Apply. Windows controls the wait time and sign-in on resume." />
-        <Control Id="Finish" Type="PushButton" X="262" Y="97" Width="72" Height="22" Default="yes" Cancel="yes" Text="&amp;Finish">
-          <Publish Event="EndDialog" Value="Return" />
-        </Control>
-      </Dialog>
       <InstallUISequence>
-        <Show Dialog="ConfirmSaver" Before="ExecuteAction" Condition="NOT Installed" />
-        <Show Dialog="SaverReady" OnExit="success" Condition="NOT Installed AND NOT REMOVE" />
+        <Show Dialog="ConfirmSaver" Before="ProgressDlg" Condition="NOT Installed AND NOT RESUME" />
       </InstallUISequence>
     </UI>
   </Package>

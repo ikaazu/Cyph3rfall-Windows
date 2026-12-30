@@ -4,4 +4,7 @@
     <InstallerPlatform>x64</InstallerPlatform>
     <DefineConstants>SaverPath=$(SaverPath);MsiVersion=$(MsiVersion);TestBuild=$(TestBuild)</DefineConstants>
   </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="WixToolset.UI.wixext" Version="7.0.1" />
+  </ItemGroup>
 </Project>

@@ -24,8 +24,18 @@
         <File Id="SaverBinary" Source="$(var.SaverPath)" Name="Cyph3rfall.scr" KeyPath="yes" />
       </Component>
     </StandardDirectory>
+    <!-- An unmanaged 1.0 file can leave a System32 reference after migration.
+         Own only this product's exact filename, never the directory or settings. -->
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Component Id="SaverRegistration" Guid="9ED3E015-C621-4536-9645-8B9A20883659" Bitness="always64">
+        <RegistryValue Root="HKLM" Key="Software\Cyph3rfall" Name="InstallerVersion"
+                       Type="string" Value="[ProductVersion]" KeyPath="yes" />
+        <RemoveFile Id="RemoveMigratedSaver" Directory="System64Folder" Name="Cyph3rfall.scr" On="uninstall" />
+      </Component>
+    </StandardDirectory>
     <Feature Id="Main" Title="Cyph3rfall" Level="1">
       <ComponentRef Id="Saver" />
+      <ComponentRef Id="SaverRegistration" />
     </Feature>
 
     <!-- Native MSI dialogs only. No custom actions, scripts or post-install launch. -->

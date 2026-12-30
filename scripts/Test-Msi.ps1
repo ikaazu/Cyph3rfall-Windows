@@ -27,7 +27,7 @@ $sentinel = Join-Path $env:APPDATA 'Cyph3rfall\settings.json'
 if (Test-Path $sentinel) { throw 'Existing user settings on runner.' }
 New-Item -ItemType File -Path $sentinel -Value '{"test":true}' -Force | Out-Null
 $before = (Get-FileHash $sentinel).Hash
-foreach ($scenario in 'clean','legacy') {
+foreach ($scenario in 'clean','legacy','reinstall') {
     Write-Host "Testing $scenario installation"
     if ($scenario -eq 'legacy') {
         & ./scripts/Build-ScreenSaver.ps1
@@ -41,6 +41,12 @@ foreach ($scenario in 'clean','legacy') {
         Invoke-MsiTest fo
         Assert-InstalledSaver
     } finally { Invoke-MsiTest x }
-    if (Test-Path $target) { throw 'Saver remains after removal.' }
+    if (Test-Path $target) {
+        Select-String -Path "$env:RUNNER_TEMP\cyph3rfall-x.log" -Pattern 'Component: Saver|Cyph3rfall.scr|Disallowing'
+        throw 'Saver remains after removal.'
+    }
+    if (Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Cyph3rfall' -Name InstallerVersion -ErrorAction SilentlyContinue) {
+        throw 'Registration remains after removal.'
+    }
     if ((Get-FileHash $sentinel).Hash -ne $before) { throw 'User settings changed.' }
 }

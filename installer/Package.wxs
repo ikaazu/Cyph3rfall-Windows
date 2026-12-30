@@ -1,0 +1,63 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="Cyph3rfall" Manufacturer="Gregory Stock" Version="$(var.MsiVersion)"
+           UpgradeCode="B41977FC-9BCA-4C0D-8F70-9EF42C7B4A8B" Scope="perMachine"
+           InstallerVersion="500" Language="1033" Compressed="yes">
+    <MajorUpgrade Schedule="afterInstallInitialize"
+                  DowngradeErrorMessage="A newer version of Cyph3rfall is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+    <Property Id="ARPURLINFOABOUT" Value="https://cyph3rfall.app/windows.html" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+    <Property Id="OSBUILD">
+      <RegistrySearch Id="ReadBuild" Root="HKLM" Key="SOFTWARE\Microsoft\Windows NT\CurrentVersion"
+                      Name="CurrentBuildNumber" Type="raw" Bitness="always64" />
+    </Property>
+    <?if $(var.TestBuild) = true ?>
+    <!-- windows-2025 CI is Server. Never relax the production platform check. -->
+    <Launch Condition="Installed OR (VersionNT64 AND MsiAMD64 AND OSBUILD &gt;= 22000)"
+            Message="This test requires a recent x64 Windows runner." />
+    <?else?>
+    <Launch Condition="Installed OR (VersionNT64 AND MsiAMD64 AND MsiNTProductType = 1 AND OSBUILD &gt;= 22000)"
+            Message="Cyph3rfall requires Windows 11 x64." />
+    <?endif?>
+    <StandardDirectory Id="System64Folder">
+      <Component Id="Saver" Guid="47DF1F61-FC9D-4D30-B4B7-90F522F477CB" Bitness="always64">
+        <File Id="SaverBinary" Source="$(var.SaverPath)" Name="Cyph3rfall.scr" KeyPath="yes" />
+      </Component>
+    </StandardDirectory>
+    <Feature Id="Main" Title="Cyph3rfall" Level="1">
+      <ComponentRef Id="Saver" />
+    </Feature>
+
+    <!-- Native MSI dialogs only. No custom actions, scripts or post-install launch. -->
+    <Property Id="DefaultUIFont" Value="BodyFont" />
+    <UI>
+      <TextStyle Id="BodyFont" FaceName="Segoe UI" Size="9" />
+      <TextStyle Id="TitleFont" FaceName="Segoe UI" Size="14" Bold="yes" Green="106" />
+      <Dialog Id="ConfirmSaver" Width="350" Height="186" Title="Cyph3rfall Setup">
+        <Control Id="Title" Type="Text" X="16" Y="12" Width="318" Height="24" Text="{\TitleFont}Cyph3rfall  [ProductVersion]" />
+        <Control Id="Summary" Type="Text" X="16" Y="45" Width="318" Height="44"
+                 Text="Install Cyph3rfall.scr in Windows System32 for all users. This replaces the older 1.0 screen saver if present. Close Screen Saver Settings before continuing." />
+        <Control Id="Privacy" Type="Text" X="16" Y="95" Width="318" Height="38"
+                 Text="Your personal settings, screen saver selection and sign-in preferences will stay unchanged. Windows will ask for administrator approval if needed." />
+        <Control Id="Install" Type="PushButton" X="184" Y="151" Width="72" Height="22" Default="yes" ElevationShield="yes" Text="&amp;Install">
+          <Publish Event="EndDialog" Value="Return" />
+        </Control>
+        <Control Id="Cancel" Type="PushButton" X="262" Y="151" Width="72" Height="22" Cancel="yes" Text="&amp;Cancel">
+          <Publish Event="EndDialog" Value="Exit" />
+        </Control>
+      </Dialog>
+      <Dialog Id="SaverReady" Width="350" Height="132" Title="Cyph3rfall Setup">
+        <Control Id="Title" Type="Text" X="16" Y="12" Width="318" Height="24" Text="{\TitleFont}Cyph3rfall is installed" />
+        <Control Id="Instructions" Type="Text" X="16" Y="45" Width="318" Height="40"
+                 Text="Search Start for Change screen saver. Choose Cyph3rfall, review Settings and Preview, then select Apply. Windows controls the wait time and sign-in on resume." />
+        <Control Id="Finish" Type="PushButton" X="262" Y="97" Width="72" Height="22" Default="yes" Cancel="yes" Text="&amp;Finish">
+          <Publish Event="EndDialog" Value="Return" />
+        </Control>
+      </Dialog>
+      <InstallUISequence>
+        <Show Dialog="ConfirmSaver" Before="ExecuteAction" Condition="NOT Installed" />
+        <Show Dialog="SaverReady" OnExit="success" Condition="NOT Installed AND NOT REMOVE" />
+      </InstallUISequence>
+    </UI>
+  </Package>
+</Wix>

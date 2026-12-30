@@ -1,0 +1,24 @@
+name: Windows MSI smoke test
+on:
+  push:
+    branches: [feature/windows-1.1-msi]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.4xx'
+      - name: Test and build unsigned MSI
+        shell: pwsh
+        run: ./scripts/Build-Msi.ps1 -UnsignedTest
+      - name: Check install, repair and removal on disposable runner
+        shell: pwsh
+        run: ./scripts/Test-Msi.ps1

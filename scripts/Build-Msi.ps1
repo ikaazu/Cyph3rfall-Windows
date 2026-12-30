@@ -52,16 +52,16 @@ try {
     New-Item -ItemType Directory -Path $stage -Force | Out-Null
     Invoke-DotnetBuildStep test tests/Cyph3rfall.Tests -c Release @versions
     Invoke-DotnetBuildStep publish src/Cyph3rfall -c Release -r win-x64 --self-contained true @versions `
-        -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true `
-        -p:EnableCompressionInSingleFile=true -o "$work\publish"
+        '-p:PublishSingleFile=true' '-p:IncludeNativeLibrariesForSelfExtract=true' `
+        '-p:EnableCompressionInSingleFile=true' -o "$work\publish"
     Copy-Item -LiteralPath "$work\publish\Cyph3rfall.exe" -Destination $saver
     if ((Get-Item -LiteralPath $saver).VersionInfo.FileVersion -ne "$version.0") {
         throw 'Unexpected file version on published screen saver.'
     }
     if (!$UnsignedTest) { Protect-ReleaseFile $saver }
     $saverHash = (Get-FileHash -LiteralPath $saver -Algorithm SHA256).Hash
-    Invoke-DotnetBuildStep build installer/Cyph3rfall.wixproj -c Release -t:Rebuild `
-        "-p:TestBuild=$($UnsignedTest.IsPresent.ToString().ToLowerInvariant())" "-p:SaverPath=$saver" "-p:MsiVersion=$version" "-p:OutputPath=$stage" -p:InstallerPlatform=x64
+    Invoke-DotnetBuildStep build installer/Cyph3rfall.wixproj -c Release '-t:Rebuild' `
+        "-p:TestBuild=$($UnsignedTest.IsPresent.ToString().ToLowerInvariant())" "-p:SaverPath=$saver" "-p:MsiVersion=$version" "-p:OutputPath=$stage" '-p:InstallerPlatform=x64'
     if (!(Test-Path -LiteralPath $msi -PathType Leaf)) { throw 'No MSI produced.' }
     if (!$UnsignedTest) { Protect-ReleaseFile $msi }
 

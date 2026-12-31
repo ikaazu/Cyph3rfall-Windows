@@ -6,6 +6,9 @@ if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hoste
     (Test-Path -LiteralPath $target) -or ![Environment]::Is64BitProcess) {
     throw 'This installation test requires a clean hosted Windows runner.'
 }
+# Exercise the VM audit collectors in their intended Windows PowerShell host.
+& "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -File (Join-Path $PSScriptRoot 'Test-VmSecurity.ps1') -SelfTest
+if ($LASTEXITCODE -ne 0) { throw 'VM audit self-test failed.' }
 $packages = @(Get-ChildItem 'artifacts/msi/UNSIGNED-TEST/*/output/*-UNSIGNED-TEST.msi')
 if ($packages.Count -ne 1) { throw 'Expected exactly one unsigned test build.' }
 $package = $packages[0].FullName

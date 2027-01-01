@@ -31,7 +31,10 @@ function Invoke-DotnetBuildStep {
     if ($LASTEXITCODE -ne 0) { throw "dotnet $($args[0]) failed ($LASTEXITCODE)" }
 }
 function Protect-ReleaseFile([string]$Path) {
-    & $SignTool sign /fd SHA256 /tr http://timestamp.acs.microsoft.com /td SHA256 /dlib $Dlib /dmdf $Metadata $Path
+    $description = if ([IO.Path]::GetExtension($Path) -eq '.msi') {
+        "Cyph3rfall $display Setup"
+    } else { "Cyph3rfall $display Screen Saver" }
+    & $SignTool sign /d $description /fd SHA256 /tr http://timestamp.acs.microsoft.com /td SHA256 /dlib $Dlib /dmdf $Metadata $Path
     if ($LASTEXITCODE -ne 0) { throw "Signing failed for $Path" }
     & $SignTool verify /pa /all /tw /v $Path
     if ($LASTEXITCODE -ne 0) { throw "Verification failed for $Path" }
@@ -83,5 +86,9 @@ try {
     $hash = (Get-FileHash -LiteralPath $msi -Algorithm SHA256).Hash.ToLowerInvariant()
     Set-Content -LiteralPath "$out\SHA256SUMS.txt" -Value "$hash  $name" -Encoding ASCII
     Move-Item -LiteralPath $msi -Destination "$out\$name"
+    if (!$UnsignedTest) {
+        # Signing changes both digests. Keep a pinned audit outside the public output.
+        & "$PSScriptRoot\New-CandidateAudit.ps1" -Directory "$work\audit" -MsiHash $hash -SaverHash $saverHash
+    }
     Write-Host "$kind build verified in $out"
 } finally { Pop-Location }

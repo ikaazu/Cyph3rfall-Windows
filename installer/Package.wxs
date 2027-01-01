@@ -5,6 +5,8 @@
     <MajorUpgrade Schedule="afterInstallInitialize"
                   DowngradeErrorMessage="A newer version of Cyph3rfall is already installed." />
     <MediaTemplate EmbedCab="yes" />
+    <Icon Id="Cyph3rfall.ico" SourceFile="$(sys.SOURCEFILEDIR)Cyph3rfall.ico" />
+    <Property Id="ARPPRODUCTICON" Value="Cyph3rfall.ico" />
     <Property Id="ARPURLINFOABOUT" Value="https://cyph3rfall.app/windows.html" />
     <Property Id="ARPNOMODIFY" Value="1" />
     <Property Id="OSBUILD">

@@ -14,6 +14,10 @@ if ($packages.Count -ne 1) { throw 'Expected exactly one unsigned test build.' }
 $package = $packages[0].FullName
 $source = Join-Path $packages[0].Directory.Parent.FullName 'stage\Cyph3rfall.scr'
 $expected = (Get-FileHash $source).Hash
+$fixture = Join-Path $env:RUNNER_TEMP 'candidate-audit'
+& ./scripts/New-CandidateAudit.ps1 -Directory $fixture -MsiHash (Get-FileHash $package).Hash -SaverHash $expected
+& "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -File "$fixture\Test-VmSecurity.ps1" -SelfTest
+if ($LASTEXITCODE -ne 0) { throw 'Generated audit self-test failed.' }
 function Invoke-MsiTest([string]$Action) {
     $log = Join-Path $env:RUNNER_TEMP "cyph3rfall-$Action.log"
     $arguments = '/{0} "{1}" /qn /norestart /L*v "{2}"' -f $Action,$package,$log
@@ -40,6 +44,14 @@ foreach ($scenario in 'clean','legacy','reinstall') {
     Invoke-MsiTest i
     try {
         Assert-InstalledSaver
+        $entry = @(Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*' |
+            Where-Object { $_.PSObject.Properties['DisplayName'] -and $_.DisplayName -eq 'Cyph3rfall' })
+        if ($entry.Count -ne 1) { throw 'Expected one Cyph3rfall entry.' }
+        $iconPath = ($entry[0].DisplayIcon -replace ',\s*-?\d+$','').Trim('"')
+        if (!(Test-Path -LiteralPath $iconPath -PathType Leaf) -or
+            (Get-FileHash -LiteralPath $iconPath).Hash -ne (Get-FileHash 'installer/Cyph3rfall.ico').Hash) {
+            throw "Installed Apps icon mismatch: $iconPath"
+        }
         Remove-Item -LiteralPath $target
         Invoke-MsiTest fo
         Assert-InstalledSaver

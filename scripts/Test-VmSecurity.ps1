@@ -15,9 +15,9 @@ if ($env:OS -ne 'Windows_NT' -or ![Environment]::Is64BitProcess -or $PSVersionTa
 $expectedMsi = '023806597a26f7468eaa5c7a78711985267301db71c9f33cf931d993d23709ab'
 $expectedScr = 'cbefe4db438f78ce51e0f0be34bb877fc7c466bf401e4bd632f12c4a2dd636f9'
 $saver = "$env:SystemRoot\System32\Cyph3rfall.scr"
-$report = Join-Path $env:LOCALAPPDATA ('Cyph3rfall-VM-Audit\' + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Path $report -Force | Out-Null
-Write-Host "Private report folder: $report"
+$reportRoot = Join-Path $env:LOCALAPPDATA 'Cyph3rfall-VM-Audit'
+$report = Join-Path $reportRoot ([guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $reportRoot -Force | Out-Null
 $notes = New-Object 'System.Collections.Generic.List[string]'
 function Write-Finding([string]$Message) {
     $notes.Add($Message)
@@ -117,8 +117,109 @@ function Watch-Session($Process,$Label,$Seconds) {
     if (!$seen.Count -and $Label -eq 'Update') { Write-Finding 'No update socket captured. Verify the result in Settings.' }
     Write-Host "$Label captured $samples samples and $($seen.Count) distinct socket rows."
 }
+function Save-Phase($Label,$State = (Get-Inventory)) {
+    Save-Data $Label $state
+    if ($Label -ne 'Before') {
+        $changes = @(Compare-Inventory $baseline $state)
+        Save-Data "$Label-changes" $changes
+        foreach ($change in $changes) {
+            if ($change -match ' (service/|task/|desktop/|HK.*\\Run(Once)?/)') {
+                if ($notes -notcontains $change) { Write-Finding $change }
+            } else { Write-Host $change }
+        }
+    }
+    return $state
+}
+function Test-Registration($State) {
+    return @($State.Keys | Where-Object { $_ -match '^uninstall/|\\Cyph3rfall/InstallerVersion$' }).Count -gt 0
+}
+function Save-Checkpoint([string]$Next) {
+    $data = @{Next=$Next; MsiHash=$expectedMsi; SaverHash=$expectedScr; UTC=[datetime]::UtcNow.ToString('o')}
+    $file = Join-Path $report 'Checkpoint.json'
+    $tmp = "$file.tmp"
+    $data | ConvertTo-Json | Set-Content -LiteralPath $tmp -Encoding UTF8
+    if ([IO.File]::Exists($file)) { [IO.File]::Replace($tmp,$file,"$file.previous") }
+    else { [IO.File]::Move($tmp,$file) }
+}
+function Read-Inventory([string]$Name) {
+    $saved = Get-Content -Raw -LiteralPath "$report\$Name.json" | ConvertFrom-Json
+    $state = @{}
+    foreach ($prop in $saved.PSObject.Properties) { $state[$prop.Name] = $prop.Value }
+    if (!$state.ContainsKey('desktop/ScreenSaveActive')) { throw "Incomplete $Name inventory." }
+    return $state
+}
+function Test-Ready($State) {
+    return ($State.ContainsKey($saver) -and $State['HKLM:\Software\Cyph3rfall/InstallerVersion'] -eq '1.1.0' -and
+        @($State.Keys | Where-Object { $_ -like 'uninstall/*' }).Count -gt 0)
+}
+function Test-Removed($State) {
+    return (!$State.ContainsKey($saver) -and !(Test-Registration $State))
+}
+function Complete-Removal($BeforeRemoval) {
+    Write-Host 'Choose another saver if needed. Uninstall via Installed apps. Leave this window open.'
+    Write-Host 'Checking automatically. Wait for REMOVAL RECORDED before signing out.'
+    $deadline = [datetime]::UtcNow.AddHours(1)
+    while ($true) {
+        if ([datetime]::UtcNow -ge $deadline) { throw 'Still waiting for removal. Reopen the audit and choose RESUME.' }
+        if (Test-Path -LiteralPath $saver) { Start-Sleep -Seconds 3; continue }
+        if (Test-Removed (Get-Inventory)) {
+            # Let the Windows Installer transaction settle before taking the final inventory.
+            Start-Sleep -Seconds 3
+            $after = Get-Inventory
+            if (Test-Removed $after) { break }
+        }
+        Start-Sleep -Seconds 5
+    }
+    $null = Save-Phase Removed $after
+    foreach ($key in $BeforeRemoval.Keys) {
+        if ($key -match '\\Cyph3rfall\\(window|settings)\.json$' -and $BeforeRemoval[$key] -ne $after[$key]) {
+            Write-Finding "Settings changed during removal: $key"
+        }
+    }
+    Save-Checkpoint Complete
+    Write-Host "REMOVAL RECORDED. Review Removed.json, Removed-changes.json, policy files and review.txt in $report" -ForegroundColor Green
+}
+function Invoke-Session($Label) {
+    $mode = '/c'
+    if ($label -eq 'Saver') { $mode = '/s' }
+    if ($label -eq 'Update') {
+        Write-Host 'Click Check for Updates once as soon as Settings opens. Record the result.'
+    } else { Write-Host 'Leave mouse and keyboard alone for 20 seconds after launch.' }
+    Read-Host "Press Enter to start $label" | Out-Null
+    Assert-Binary $saver $expectedScr
+    $info = [Diagnostics.ProcessStartInfo]::new($saver,$mode)
+    $info.UseShellExecute = $false
+    if ($label -eq 'Saver') { Start-Sleep -Seconds 2 }
+    $child = [Diagnostics.Process]::Start($info)
+    Watch-Session $child $label 20
+    if (!$child.HasExited) {
+        Write-Host 'Close Settings or dismiss the saver now.'
+        if (!$child.WaitForExit(90000)) { throw 'Session still running. No process was stopped.' }
+    }
+    if ($child.ExitCode -ne 0) { Write-Finding "$label exited with $($child.ExitCode)" }
+}
 if ($SelfTest) {
+    $report = Join-Path $env:TEMP ('Cyph3rfall-SelfTest-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $report | Out-Null
     $inventory = Get-Inventory
+    if (!(Test-Removed $inventory) -or (Test-Ready $inventory)) { throw 'Unexpected initial state' }
+    $fake = $inventory.Clone()
+    $fake[$saver] = 'fixture'
+    $fake['HKLM:\Software\Cyph3rfall/InstallerVersion'] = '1.1.0'
+    if ((Test-Ready $fake) -or (Test-Removed $fake)) { throw 'Partial install accepted' }
+    $fake['uninstall/test'] = '1.1.0'
+    if (!(Test-Ready $fake)) { throw 'Ready check failed' }
+    $fake.Remove($saver)
+    if (Test-Removed $fake) { throw 'Registration ignored' }
+    $baseline = Save-Phase Before $inventory
+    $null = Read-Inventory Before
+    Save-Checkpoint Install
+    Save-Checkpoint Removal
+    Complete-Removal $inventory
+    if ((Get-Content "$report\Checkpoint.json" -Raw | ConvertFrom-Json).Next -ne 'Complete' -or
+        !(Test-Path "$report\Removed.json") -or !(Test-Path "$report\Removed-changes.json")) {
+        throw 'Missing removal reports'
+    }
     if (!$inventory.ContainsKey('desktop/ScreenSaveActive')) { throw 'Missing baseline' }
     $diff = @(Compare-Inventory @{old=1;both=1} @{new=1;both=2})
     if (($diff -join ',') -ne 'Changed both,Added new,Removed old') { throw 'Diff failed' }
@@ -134,61 +235,74 @@ if ([Environment]::OSVersion.Version.Build -lt 22000 -or $env:PROCESSOR_ARCHITEC
     throw 'Requires a Windows 11 x64 client VM.'
 }
 $Msi = (Get-Item -LiteralPath $Msi).FullName
-Assert-Binary $Msi $expectedMsi
-function Save-Phase($Label) {
-    $state = Get-Inventory
-    Save-Data $Label $state
-    if ($Label -ne 'Before') {
-        $changes = @(Compare-Inventory $baseline $state)
-        Save-Data "$Label-changes" $changes
-        foreach ($change in $changes) {
-            Write-Host $change
-            if ($change -match ' (service/|task/|desktop/|HK.*\\Run(Once)?/)') { Write-Finding "$Label $change" }
+$next = 'Before'
+# Resume only a matching unfinished run in this user's private report directory.
+$pending = Get-ChildItem -LiteralPath $reportRoot -Directory |
+    Where-Object { $_.Name -match '^[0-9a-f]{32}$' -and (Test-Path -LiteralPath "$($_.FullName)\Checkpoint.json") } |
+    Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
+if ($pending) {
+    $saved = Get-Content -Raw -LiteralPath "$($pending.FullName)\Checkpoint.json" | ConvertFrom-Json
+    if ($saved.Next -ne 'Complete' -and $saved.MsiHash -eq $expectedMsi -and $saved.SaverHash -eq $expectedScr) {
+        Write-Host "Interrupted run: $($pending.FullName) | Next: $($saved.Next)"
+        $answer = Read-Host 'Type RESUME to continue this run or NEW for a clean VM. Anything else stops'
+        if ($answer -eq 'RESUME') {
+            $report = $pending.FullName
+            $next = $saved.Next
+        } elseif ($answer -ne 'NEW') { return }
+    }
+}
+New-Item -ItemType Directory -Path $report -Force | Out-Null
+Write-Host "Private report folder: $report"
+$lock = [IO.File]::Open("$report\session.lock",'OpenOrCreate','ReadWrite','None')
+try {
+    Assert-Binary $Msi $expectedMsi
+    Add-Content -LiteralPath "$report\review.txt" -Value "Audit opened at $([datetime]::UtcNow.ToString('o')) | $next" -Encoding UTF8
+    if ($next -eq 'Before') {
+        $baseline = Save-Phase Before
+        if (!(Test-Removed $baseline)) { throw 'Existing installation. Restore a clean VM snapshot.' }
+        $next = 'Install'
+        Save-Checkpoint $next
+    } else {
+        $baseline = Read-Inventory Before
+        Write-Finding "Resumed $next at $([datetime]::UtcNow.ToString('o')). Check the monitoring gap."
+    }
+    if ($next -eq 'Install') {
+        Write-Host "Install through Explorer now: $Msi"
+        do {
+            $answer = Read-Host 'Record SmartScreen/UAC prompts. After successful installation press Enter, or type PAUSE'
+            if ($answer -eq 'PAUSE') { return }
+            $installed = Get-Inventory
+            if (Test-Ready $installed) { break }
+            Write-Warning 'Waiting for Cyph3rfall.scr, version 1.1.0 and MSI registration. Finish setup or pause to investigate.'
+        } while ($true)
+        Assert-Binary $saver $expectedScr
+        $null = Save-Phase Installed $installed
+        $next = 'Settings'
+        Save-Checkpoint $next
+    }
+    $labels = @('Settings','Saver','Update','PreRemoval','Removal')
+    $index = [array]::IndexOf($labels,[string]$next)
+    if ($index -lt 0) { throw "Unknown checkpoint: $next" }
+    for (; $index -lt 3; $index++) {
+        $label = $labels[$index]
+        if ($label -eq 'Update' -and (Read-Host 'Optional GitHub check. Type YES to monitor Check for Updates') -ne 'YES') {
+            Write-Finding 'Update skipped'
+        } else {
+            Invoke-Session $label
+            $null = Save-Phase "After$label"
         }
+        Save-Checkpoint $labels[$index+1]
     }
-    return $state
-}
-function Test-Registration($State) {
-    return @($State.Keys | Where-Object { $_ -match '^uninstall/|\\Cyph3rfall/InstallerVersion$' }).Count -gt 0
-}
-$baseline = Save-Phase Before
-if ((Test-Path -LiteralPath $saver) -or (Test-Registration $baseline)) { throw 'Existing installation. Restore a clean VM snapshot.' }
-Write-Host "Install through Explorer now: $Msi"
-Read-Host 'Record any SmartScreen/UAC prompts. After successful installation press Enter' | Out-Null
-$installed = Save-Phase Installed
-Assert-Binary $saver $expectedScr
-if ($installed['HKLM:\Software\Cyph3rfall/InstallerVersion'] -ne '1.1.0' -or
-    !@($installed.Keys | Where-Object { $_ -like 'uninstall/*' }).Count) { throw 'Missing MSI registration or unexpected version.' }
-foreach ($label in 'Settings','Saver','Update') {
-    $mode = '/c'
-    if ($label -eq 'Saver') { $mode = '/s' }
-    if ($label -eq 'Update') {
-        if ((Read-Host 'Optional GitHub check. Type YES to monitor while you click Check for Updates') -ne 'YES') {
-            Write-Finding 'Update skipped'; continue
-        }
-        Write-Host 'Click Check for Updates once as soon as Settings opens. Record the result.'
-    } else { Write-Host 'Leave mouse and keyboard alone for 20 seconds after launch.' }
-    Read-Host "Press Enter to start $label" | Out-Null
-    Assert-Binary $saver $expectedScr
-    $info = [Diagnostics.ProcessStartInfo]::new($saver,$mode)
-    $info.UseShellExecute = $false
-    if ($label -eq 'Saver') { Start-Sleep -Seconds 2 }
-    $child = [Diagnostics.Process]::Start($info)
-    Watch-Session $child $label 20
-    if (!$child.HasExited) {
-        Write-Host 'Close Settings or dismiss the saver now.'
-        if (!$child.WaitForExit(90000)) { throw 'Session still running. No process was stopped.' }
+    if ($next -eq 'Removal') {
+        $preRemoval = Read-Inventory PreRemoval
+    } else {
+        $preRemoval = Get-Inventory
+        if (!(Test-Ready $preRemoval)) { throw 'Installation missing before the removal checkpoint.' }
+        $null = Save-Phase PreRemoval $preRemoval
+        Save-Checkpoint Removal
     }
-    if ($child.ExitCode -ne 0) { Write-Finding "$label exited with $($child.ExitCode)" }
-    $null = Save-Phase "After$label"
-}
-$preRemoval = Save-Phase PreRemoval
-Read-Host 'Choose another saver if needed. Uninstall via Installed apps, then press Enter' | Out-Null
-$after = Save-Phase Removed
-if ((Test-Path -LiteralPath $saver) -or (Test-Registration $after)) { throw 'Saver or registration remains after removal.' }
-foreach ($key in $preRemoval.Keys) {
-    if ($key -match '\\Cyph3rfall\\(window|settings)\.json$' -and $preRemoval[$key] -ne $after[$key]) {
-        Write-Finding "Settings changed during removal: $key"
-    }
-}
-Write-Host "Removal checks completed. Review policy files, changes and $($notes.Count) notices in $report"
+    Complete-Removal $preRemoval
+} catch {
+    Add-Content -LiteralPath "$report\review.txt" -Value "Stopped: $_" -Encoding UTF8
+    throw
+} finally { $lock.Dispose() }

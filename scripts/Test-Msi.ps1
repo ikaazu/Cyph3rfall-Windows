@@ -27,6 +27,17 @@ function Invoke-MsiTest([string]$Action) {
         throw "MSI $Action failed ($($process.ExitCode))"
     }
 }
+# MSI advertises its icon via INSTALLPROPERTY_PRODUCTICON. The ARP
+# uninstall key need not contain a DisplayIcon value for an MSI product.
+Add-Type -TypeDefinition @'
+using System.Runtime.InteropServices;
+using System.Text;
+public static class MsiIconCheck {
+    [DllImport("msi.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    public static extern uint MsiGetProductInfoW(string product, string property,
+        StringBuilder value, ref uint length);
+}
+'@
 function Assert-InstalledSaver {
     if ((Get-FileHash -LiteralPath $target).Hash -ne $expected) { throw 'Wrong installed saver.' }
 }
@@ -47,7 +58,12 @@ foreach ($scenario in 'clean','legacy','reinstall') {
         $entry = @(Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*' |
             Where-Object { $_.PSObject.Properties['DisplayName'] -and $_.DisplayName -eq 'Cyph3rfall' })
         if ($entry.Count -ne 1) { throw 'Expected one Cyph3rfall entry.' }
-        $iconPath = ($entry[0].DisplayIcon -replace ',\s*-?\d+$','').Trim('"')
+        $icon = [Text.StringBuilder]::new(32768)
+        [uint32]$length = $icon.Capacity
+        $rc = [MsiIconCheck]::MsiGetProductInfoW($entry[0].PSChildName,'ProductIcon',$icon,[ref]$length)
+        if ($rc -ne 0 -or !$length) { throw "Missing Windows Installer ProductIcon (return code $rc)." }
+        $iconPath = $icon.ToString()
+        Write-Host "Registered MSI icon: $iconPath"
         if (!(Test-Path -LiteralPath $iconPath -PathType Leaf) -or
             (Get-FileHash -LiteralPath $iconPath).Hash -ne (Get-FileHash 'installer/Cyph3rfall.ico').Hash) {
             throw "Installed Apps icon mismatch: $iconPath"
